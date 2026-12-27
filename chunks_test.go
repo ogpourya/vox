@@ -201,6 +201,33 @@ func BenchmarkSplitChunks(b *testing.B) {
 	}
 }
 
+func TestQuietestStart(t *testing.T) {
+	const planned = 24000 // 0.75s into the buffer; window starts at 8000
+	tone := make([]byte, 32000)
+	for i := 0; i < len(tone); i += 2 {
+		binary.LittleEndian.PutUint16(tone[i:], 1000)
+	}
+	if got := quietestStart(tone, planned); got != planned {
+		t.Errorf("constant tone: quietestStart = %d, want planned %d", got, planned)
+	}
+	silent := make([]byte, 32000)
+	if got := quietestStart(silent, planned); got != planned {
+		t.Errorf("all-silent window: quietestStart = %d, want planned %d", got, planned)
+	}
+	dip := append([]byte(nil), tone...)
+	const dipPos = 8000 + 10*energyFrameBytes // a 20ms frame inside the window
+	for i := dipPos; i < dipPos+energyFrameBytes; i += 2 {
+		binary.LittleEndian.PutUint16(dip[i:], 0)
+	}
+	if got := quietestStart(dip, planned); got != dipPos {
+		t.Errorf("with 20ms dip at %d: quietestStart = %d", dipPos, got)
+	}
+	// planned smaller than the lookback window clamps to 0.
+	if got := quietestStart(tone, 8000); got != 8000 {
+		t.Errorf("clamped window: quietestStart = %d, want 8000", got)
+	}
+}
+
 func TestSplitChunksCanceledContextFails(t *testing.T) {
 	file := makeTestAudio(t, t.TempDir(), 5)
 	ctx, cancel := context.WithCancel(context.Background())
