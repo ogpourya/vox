@@ -27,12 +27,30 @@ type wordGroup struct {
 	multi bool // heard by more than one chunk
 }
 
-// mergeTranscripts stitches per-chunk transcripts of overlapping chunks.
+// mergeTranscripts stitches space-delimited transcripts of overlapping chunks.
+func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string {
+	return mergeTranscriptsJoin(chunks, results, " ")
+}
+
+// transcriptSeparator is the string placed between recognized words: a space
+// for languages that separate words with spaces, nothing for scripts written
+// without spaces (Chinese, Japanese, Thai, ...).
+func transcriptSeparator(lang string) string {
+	primary := strings.ToLower(strings.SplitN(lang, "-", 2)[0])
+	switch primary {
+	case "zh", "cmn", "yue", "wuu", "nan", "hak", "hsn", "gan", "cjy", "cdo", "cpx", "czh", "czo",
+		"ja", "th", "lo", "km", "my", "bo", "dz", "shn":
+		return ""
+	}
+	return " "
+}
+
+// mergeTranscriptsJoin stitches per-chunk transcripts of overlapping chunks.
 // Words heard by two chunks at the same time are grouped first; leftover
 // single-chunk words are then matched across chunks by text and nearby time
 // (timestamps drift near chunk edges). Each keeps the copy farthest from its
 // chunk edge, i.e. the unclipped word.
-func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string {
+func mergeTranscriptsJoin(chunks []audioChunk, results []*transcribe.Result, sep string) string {
 	var occs []wordOcc
 	for i, res := range results {
 		if res == nil || i >= len(chunks) {
@@ -153,7 +171,7 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 	for i, g := range out {
 		texts[i] = g.best.text
 	}
-	return strings.Join(texts, " ")
+	return strings.Join(texts, sep)
 }
 
 // timeOverlap reports the overlap ratio when two occurrences from different

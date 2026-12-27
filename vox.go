@@ -268,7 +268,7 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 		log.Printf("⚠️ Warning: Failed to transcribe chunks: %v (skipping them)", errs)
 	}
 
-	fullText := mergeTranscripts(chunks, ordered)
+	fullText := mergeTranscriptsJoin(chunks, ordered, transcriptSeparator(lang))
 	return &fullText, nil
 }
 

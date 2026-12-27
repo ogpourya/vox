@@ -263,6 +263,43 @@ func TestMergeTranscriptsKeepsOrderWithDriftedEarlyCopy(t *testing.T) {
 	}
 }
 
+func TestTranscriptSeparator(t *testing.T) {
+	cases := []struct {
+		lang string
+		want string
+	}{
+		{"en-US", " "},
+		{"fr", " "},
+		{"ko-KR", " "},
+		{"cmn-CN", ""},
+		{"zh", ""},
+		{"zh-Hant-TW", ""},
+		{"yue-Hant-HK", ""},
+		{"ja-JP", ""},
+		{"th-TH", ""},
+		{"lo-LA", ""},
+		{"km-KH", ""},
+		{"my-MM", ""},
+		{"", " "},
+	}
+	for _, c := range cases {
+		if got := transcriptSeparator(c.lang); got != c.want {
+			t.Errorf("transcriptSeparator(%q) = %q, want %q", c.lang, got, c.want)
+		}
+	}
+}
+
+func TestMergeTranscriptsJoinWithoutSpaces(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}}
+	results := []*transcribe.Result{{Words: []transcribe.Word{
+		{Text: "今", Start: 0.1, End: 0.3},
+		{Text: "天", Start: 0.3, End: 0.5},
+	}}}
+	if got := mergeTranscriptsJoin(chunks, results, transcriptSeparator("cmn-CN")); got != "今天" {
+		t.Errorf("mergeTranscriptsJoin CJK = %q, want %q", got, "今天")
+	}
+}
+
 func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
 	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
 	results := []*transcribe.Result{
