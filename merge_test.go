@@ -199,6 +199,54 @@ func TestMergeTranscriptsZeroDurationDuplicates(t *testing.T) {
 	}
 }
 
+func TestMergeTranscriptsPrefersFullWordInShortTail(t *testing.T) {
+	// The tail chunk is short, so its full word has a smaller edge distance
+	// than the clipped fragment in the longer chunk; the full word must win.
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 15.3}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{{Text: "ibvv", Start: 14.64, End: 14.84}}},
+		{Words: []transcribe.Word{{Text: "ibvvuk", Start: 1.89, End: 2.22}}},
+	}
+	if got := mergeTranscripts(chunks, results); got != "ibvvuk" {
+		t.Errorf("mergeTranscripts = %q, want full word %q", got, "ibvvuk")
+	}
+}
+
+func TestMergeTranscriptsSimilarWordConflict(t *testing.T) {
+	chunks := []audioChunk{{start: 25.68, end: 40.68, pad: 0.1}, {start: 38.18, end: 46.63, pad: 0.1}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "pauses", Start: 12.40, End: 13.10}, // abs 37.98-38.68
+		}},
+		{Words: []transcribe.Word{
+			{Text: "causes", Start: 0.0, End: 0.5}, // abs 38.08-38.58
+		}},
+	}
+	if got := mergeTranscripts(chunks, results); got != "pauses" {
+		t.Errorf("mergeTranscripts = %q, want %q", got, "pauses")
+	}
+}
+
+func TestSimilarWords(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"pauses", "causes", true},
+		{"hello", "hello", true},
+		{"abc", "abd", true},
+		{"qlywhm", "sbmxxq", false},
+		{"car", "cart", true}, // edit distance 1, handled by fragment path too
+		{"cat", "dog", false},
+		{"a", "b", false},
+	}
+	for _, c := range cases {
+		if got := similarWords(c.a, c.b); got != c.want {
+			t.Errorf("similarWords(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
 func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
 	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
 	results := []*transcribe.Result{

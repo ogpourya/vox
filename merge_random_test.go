@@ -1,0 +1,96 @@
+package main
+
+import (
+	"math"
+	"math/rand"
+	"strings"
+	"testing"
+
+	"github.com/ogpourya/vox/transcribe"
+)
+
+// TestMergeTranscriptsRandomizedOverlap simulates two overlapping chunks of
+// continuous speech with per-chunk timestamp drift, clipped edge-word
+// fragments and jitter, then checks that mergeTranscripts reproduces every
+// spoken word exactly once and in order.
+func TestMergeTranscriptsRandomizedOverlap(t *testing.T) {
+	rng := rand.New(rand.NewSource(99))
+	for trial := 0; trial < 1000; trial++ {
+		type tword struct {
+			text       string
+			start, end float64
+		}
+		var trueWords []tword
+		tm := 0.0
+		n := 15 + rng.Intn(25)
+		letters := "abcdefghijklmnopqrstuvwxyz"
+		for i := 0; i < n; i++ {
+			d := 0.25 + rng.Float64()*0.25
+			gap := 0.03 + rng.Float64()*0.12
+			tm += gap
+			var b strings.Builder
+			for j := 0; j < 6; j++ {
+				b.WriteByte(letters[rng.Intn(len(letters))])
+			}
+			trueWords = append(trueWords, tword{b.String(), tm, tm + d})
+			tm += d
+		}
+		dur := tm + 0.2
+		var chunks []audioChunk
+		if dur <= 15 {
+			chunks = []audioChunk{{start: 0, end: dur}}
+		} else {
+			chunks = []audioChunk{{start: 0, end: 15}, {start: 13, end: dur}}
+		}
+		var results []*transcribe.Result
+		for _, c := range chunks {
+			var ws []transcribe.Word
+			chunkOffset := (rng.Float64()*2 - 1) * 0.3
+			prevEnd := c.start
+			for _, tw := range trueWords {
+				lo, hi := math.Max(tw.start, c.start), math.Min(tw.end, c.end)
+				if hi-lo < 0.1 {
+					continue
+				}
+				text := tw.text
+				frac := (hi - lo) / (tw.end - tw.start)
+				if frac < 0.85 {
+					k := int(math.Ceil(frac * float64(len(text))))
+					if k < 1 {
+						k = 1
+					}
+					if hi >= c.end {
+						text = text[:k]
+					} else if lo <= c.start {
+						text = text[len(text)-k:]
+					}
+				}
+				jitter := chunkOffset + (rng.Float64()*2-1)*0.03
+				rs, re := lo+jitter, hi+jitter
+				if rs < prevEnd {
+					rs = prevEnd
+				}
+				if rs < c.start {
+					rs = c.start
+				}
+				if re > c.end {
+					re = c.end
+				}
+				if re < rs {
+					re = rs
+				}
+				prevEnd = re
+				ws = append(ws, transcribe.Word{Text: text, Start: rs - c.start, End: re - c.start})
+			}
+			results = append(results, &transcribe.Result{Words: ws})
+		}
+		got := mergeTranscripts(chunks, results)
+		parts := make([]string, len(trueWords))
+		for i, tw := range trueWords {
+			parts[i] = tw.text
+		}
+		if want := strings.Join(parts, " "); got != want {
+			t.Fatalf("trial %d dur %.2f\n got: %q\nwant: %q", trial, dur, got, want)
+		}
+	}
+}

@@ -93,7 +93,7 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 			}
 		}
 		if match != nil {
-			if o.edge > match.best.edge {
+			if betterWord(o, match.best) {
 				match.best = o
 			}
 			match.start = math.Min(match.start, o.start)
@@ -129,7 +129,7 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 					continue
 				}
 				if looseMatch(gi.best, gj.best) {
-					if gj.best.edge > gi.best.edge {
+					if betterWord(gj.best, gi.best) {
 						gi.best = gj.best
 					}
 					gi.start = math.Min(gi.start, gj.start)
@@ -176,13 +176,67 @@ func timeOverlap(a, b wordOcc) (float64, bool) {
 	if a.norm == b.norm || isFragment(a.norm, b.norm) {
 		return ratio, true
 	}
-	// Different words: only the same slot when both spans line up closely in
-	// absolute time and duration; a tiny word overlapping a neighbour's tail
-	// is timestamp drift, not the same word.
-	if ratio >= 0.6 && overlap >= 0.2 && minDur/maxDur >= 0.5 {
-		return ratio * (minDur / maxDur), true
+	// Nearly identical spellings in the same time slot are the same spoken
+	// word misheard two ways ("pauses" / "causes"). Unrelated words are
+	// never merged: timestamp drift makes neighbours overlap, and merging
+	// them would swallow real words.
+	if similarWords(a.norm, b.norm) {
+		centerDist := math.Abs((a.start+a.end)/2 - (b.start+b.end)/2)
+		if ratio >= 0.6 && overlap >= 0.2 && minDur/maxDur >= 0.5 && centerDist <= 0.2 {
+			return ratio * (minDur / maxDur) * (1 - centerDist), true
+		}
 	}
 	return 0, false
+}
+
+// similarWords reports whether two normalized words are likely the same
+// spoken word with a small recognition/spelling difference.
+func similarWords(a, b string) bool {
+	if a == b {
+		return true
+	}
+	la, lb := len(a), len(b)
+	if la < 3 || lb < 3 {
+		return false
+	}
+	if la-lb > 1 || lb-la > 1 {
+		return false
+	}
+	maxLen := max(la, lb)
+	return levenshtein(a, b) <= max(1, maxLen/4)
+}
+
+func levenshtein(a, b string) int {
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := 0; j <= len(b); j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, min(cur[j-1]+1, prev[j-1]+cost))
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
+}
+
+// betterWord reports whether candidate is a better copy of a grouped word
+// than current: a complete word always beats a clipped fragment, otherwise
+// the copy farther from its chunk edge wins.
+func betterWord(candidate, current wordOcc) bool {
+	if isClippedOf(candidate.norm, current.norm) {
+		return false
+	}
+	if isClippedOf(current.norm, candidate.norm) {
+		return true
+	}
+	return candidate.edge > current.edge
 }
 
 // looseMatch reports whether two occurrences are the same word despite
@@ -213,15 +267,17 @@ func normWord(s string) string {
 // isFragment reports whether one normalized word is a clipped prefix/suffix
 // of the other.
 func isFragment(a, b string) bool {
-	if len(a) == len(b) || len(a) < 2 || len(b) < 2 {
+	return isClippedOf(a, b) || isClippedOf(b, a)
+}
+
+// isClippedOf reports whether short is a proper prefix/suffix fragment of
+// full.
+func isClippedOf(short, full string) bool {
+	if len(short) >= len(full) || len(short) < 2 {
 		return false
 	}
-	short, long := a, b
-	if len(short) > len(long) {
-		short, long = long, short
-	}
-	if !strings.HasPrefix(long, short) && !strings.HasSuffix(long, short) {
+	if !strings.HasPrefix(full, short) && !strings.HasSuffix(full, short) {
 		return false
 	}
-	return float64(len(short))/float64(len(long)) >= 0.34 || len(short) >= 3
+	return float64(len(short))/float64(len(full)) >= 0.3 || len(short) >= 3
 }
