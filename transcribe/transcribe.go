@@ -3,7 +3,7 @@ package transcribe
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,9 +26,22 @@ const (
 	maxErrBody = 500
 )
 
-// apiURLFormat builds the STT request URL from (lang, key). A variable
+// apiURLFormat builds the STT request URL from the API key. A variable
 // rather than the config const directly so tests can redirect it.
 var apiURLFormat = config.GoogleSpeechAPIURL
+
+// Word is one recognized word with its time range inside the audio.
+type Word struct {
+	Text  string
+	Start float64 // seconds from the start of the audio
+	End   float64
+}
+
+// Result is a transcription with word-level timings.
+type Result struct {
+	Text  string
+	Words []Word
+}
 
 // APIError is a non-2xx response from the transcription endpoint.
 type APIError struct {
@@ -66,7 +79,7 @@ func IsRetryable(err error) bool {
 }
 
 // Transcribe converts an audio file of any format and transcribes it.
-func Transcribe(ctx context.Context, audioPath, lang string) (*string, error) {
+func Transcribe(ctx context.Context, audioPath, lang string) (*Result, error) {
 	if _, err := os.Stat(audioPath); err != nil {
 		return nil, fmt.Errorf("input audio file error: %w", err)
 	}
@@ -88,22 +101,62 @@ func Transcribe(ctx context.Context, audioPath, lang string) (*string, error) {
 
 // TranscribeWAV transcribes a WAV file that is already 16kHz mono s16le,
 // skipping the redundant ffmpeg conversion (used for pre-split chunks).
-func TranscribeWAV(ctx context.Context, wavPath, lang string) (*string, error) {
+func TranscribeWAV(ctx context.Context, wavPath, lang string) (*Result, error) {
 	if _, err := os.Stat(wavPath); err != nil {
 		return nil, fmt.Errorf("input audio file error: %w", err)
 	}
 	return transcribeWavFile(ctx, wavPath, lang)
 }
 
-func transcribeWavFile(ctx context.Context, wavPath, lang string) (*string, error) {
+type speechRequest struct {
+	Config speechConfig `json:"config"`
+	Audio  speechAudio  `json:"audio"`
+}
+
+type speechConfig struct {
+	Encoding              string `json:"encoding"`
+	SampleRateHertz       int    `json:"sampleRateHertz"`
+	LanguageCode          string `json:"languageCode"`
+	EnableWordTimeOffsets bool   `json:"enableWordTimeOffsets"`
+}
+
+type speechAudio struct {
+	Content string `json:"content"`
+}
+
+type speechResponse struct {
+	Results []struct {
+		Alternatives []struct {
+			Transcript string `json:"transcript"`
+			Words      []struct {
+				StartTime string `json:"startTime"`
+				EndTime   string `json:"endTime"`
+				Word      string `json:"word"`
+			} `json:"words"`
+		} `json:"alternatives"`
+	} `json:"results"`
+}
+
+func transcribeWavFile(ctx context.Context, wavPath, lang string) (*Result, error) {
 	audioData, err := os.ReadFile(wavPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read WAV file: %w", err)
 	}
-	// The endpoint wants raw s16le samples, not a RIFF container.
-	audioData = stripWavHeader(audioData)
 
-	url := fmt.Sprintf(apiURLFormat, lang, config.APIKey())
+	reqBody, err := json.Marshal(speechRequest{
+		Config: speechConfig{
+			Encoding:              "LINEAR16",
+			SampleRateHertz:       16000,
+			LanguageCode:          lang,
+			EnableWordTimeOffsets: true,
+		},
+		Audio: speechAudio{Content: base64.StdEncoding.EncodeToString(audioData)},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode request: %w", err)
+	}
+
+	url := fmt.Sprintf(apiURLFormat, config.APIKey())
 	client := &http.Client{Timeout: 60 * time.Second}
 
 	var resp *http.Response
@@ -111,11 +164,11 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*string, erro
 	for i := 0; i < maxHTTPAttempts; i++ {
 		// Build the request fresh each attempt: reusing one request
 		// resends an empty body because the reader is already drained.
-		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(audioData))
+		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(reqBody))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create HTTP request: %w", err)
 		}
-		req.Header.Set("Content-Type", "audio/l16; rate=16000; channels=1")
+		req.Header.Set("Content-Type", "application/json")
 
 		resp, lastErr = client.Do(req)
 		if lastErr == nil {
@@ -144,30 +197,47 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*string, erro
 		}
 	}
 
-	return extractTranscript(string(body))
+	return parseSpeechResponse(body)
 }
 
-// stripWavHeader drops the RIFF container so only raw samples are posted.
-// Non-WAV input is returned untouched.
-func stripWavHeader(data []byte) []byte {
-	if len(data) < 44 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
-		return data
+func parseSpeechResponse(body []byte) (*Result, error) {
+	var parsed speechResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
-	for i := 12; i+8 <= len(data); {
-		size := binary.LittleEndian.Uint32(data[i+4 : i+8])
-		if string(data[i:i+4]) == "data" {
-			end := i + 8 + int(size)
-			if end > len(data) || end < 0 {
-				end = len(data)
-			}
-			return data[i+8 : end]
+
+	res := &Result{}
+	var parts []string
+	for _, result := range parsed.Results {
+		if len(result.Alternatives) == 0 {
+			continue
 		}
-		if size > uint32(len(data)-i-8) {
-			break
+		alt := result.Alternatives[0]
+		if strings.TrimSpace(alt.Transcript) != "" {
+			parts = append(parts, alt.Transcript)
 		}
-		i += 8 + int(size)
+		for _, w := range alt.Words {
+			res.Words = append(res.Words, Word{
+				Text:  w.Word,
+				Start: parseSeconds(w.StartTime),
+				End:   parseSeconds(w.EndTime),
+			})
+		}
 	}
-	return data
+	res.Text = strings.Join(parts, " ")
+	return res, nil
+}
+
+// parseSeconds reads Google's duration strings ("1.300s", "2s") as seconds.
+func parseSeconds(s string) float64 {
+	s = strings.TrimSpace(s)
+	if d, err := time.ParseDuration(s); err == nil {
+		return d.Seconds()
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil {
+		return f
+	}
+	return 0
 }
 
 func parseRetryAfter(header string) time.Duration {
@@ -181,60 +251,6 @@ func parseRetryAfter(header string) time.Duration {
 		}
 	}
 	return 0
-}
-
-func extractTranscript(response string) (*string, error) {
-	lines := strings.Split(strings.TrimSpace(response), "\n")
-
-	// Accumulate every result on every line; only the last line's
-	// first result used to be kept.
-	var parts []string
-	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-
-		var result map[string]interface{}
-		if err := json.Unmarshal([]byte(line), &result); err != nil {
-			continue
-		}
-
-		var resList []interface{}
-		if v, ok := result["results"]; ok {
-			resList, _ = v.([]interface{})
-		} else if v, ok := result["result"]; ok {
-			resList, _ = v.([]interface{})
-		}
-
-		for _, resItem := range resList {
-			first, ok := resItem.(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			altList, ok := first["alternatives"].([]interface{})
-			if !ok || len(altList) == 0 {
-				altList, ok = first["alternative"].([]interface{})
-				if !ok || len(altList) == 0 {
-					continue
-				}
-			}
-
-			alt, ok := altList[0].(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			if text, ok := alt["transcript"].(string); ok && text != "" {
-				parts = append(parts, text)
-			}
-		}
-	}
-
-	// No text found (e.g. silence): empty string, not an error.
-	joined := strings.Join(parts, " ")
-	return &joined, nil
 }
 
 func convertToWav(ctx context.Context, inputPath, outputPath string) error {

@@ -7,7 +7,7 @@ const (
 	// GoogleSpeechAPIKey is intentionally hardcoded and shared by both
 	// transcription (STT) and synthesis (TTS).
 	GoogleSpeechAPIKey = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
-	GoogleSpeechAPIURL = "https://www.google.com/speech-api/v2/recognize?client=chromium&lang=%s&key=%s"
+	GoogleSpeechAPIURL = "https://speech.googleapis.com/v1/speech:recognize?key=%s"
 	GoogleTTSAPIURL    = "https://texttospeech.googleapis.com/v1/text:synthesize?key=%s"
 )
 

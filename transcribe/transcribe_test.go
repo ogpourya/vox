@@ -2,8 +2,11 @@ package transcribe
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,38 +17,66 @@ import (
 	"time"
 )
 
-func TestExtractTranscriptSingle(t *testing.T) {
-	resp := `{"result":[{"alternative":[{"transcript":"hello world"}]}]}`
-	got, err := extractTranscript(resp)
+func TestParseSpeechResponseWithWords(t *testing.T) {
+	resp := `{
+	  "results": [
+	    {"alternatives": [{"transcript": "hello world",
+	      "words": [
+	        {"startTime": "0.100s", "endTime": "0.400s", "word": "hello"},
+	        {"startTime": "0.5s", "endTime": "1s", "word": "world"}
+	      ]}]}
+	  ]
+	}`
+	got, err := parseSpeechResponse([]byte(resp))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *got != "hello world" {
-		t.Errorf("got %q, want %q", *got, "hello world")
+	if got.Text != "hello world" {
+		t.Errorf("Text = %q, want %q", got.Text, "hello world")
+	}
+	if len(got.Words) != 2 {
+		t.Fatalf("got %d words, want 2", len(got.Words))
+	}
+	if got.Words[0].Text != "hello" || math.Abs(got.Words[0].Start-0.1) > 1e-9 || math.Abs(got.Words[0].End-0.4) > 1e-9 {
+		t.Errorf("word 0 = %+v, want hello 0.1-0.4", got.Words[0])
+	}
+	if got.Words[1].Text != "world" || got.Words[1].Start != 0.5 || got.Words[1].End != 1 {
+		t.Errorf("word 1 = %+v, want world 0.5-1", got.Words[1])
 	}
 }
 
-func TestExtractTranscriptAccumulatesLines(t *testing.T) {
-	resp := "{\"result\":[{\"alternative\":[{\"transcript\":\"hello\"}]}]}\n" +
-		"{\"result\":[{\"alternative\":[{\"transcript\":\"world\"}]}]}\n"
-	got, err := extractTranscript(resp)
+func TestParseSpeechResponseMultipleResults(t *testing.T) {
+	resp := `{"results":[
+	  {"alternatives":[{"transcript":"hello","words":[{"startTime":"0s","endTime":"0.5s","word":"hello"}]}]},
+	  {"alternatives":[{"transcript":"world","words":[{"startTime":"0.6s","endTime":"1s","word":"world"}]}]}
+	]}`
+	got, err := parseSpeechResponse([]byte(resp))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *got != "hello world" {
-		t.Errorf("got %q, want %q", *got, "hello world")
+	if got.Text != "hello world" {
+		t.Errorf("Text = %q, want %q", got.Text, "hello world")
+	}
+	if len(got.Words) != 2 || got.Words[1].Text != "world" {
+		t.Errorf("Words = %+v, want hello+world", got.Words)
 	}
 }
 
-func TestExtractTranscriptEmpty(t *testing.T) {
-	for _, resp := range []string{"", "{}\n", "{\"result\":[]}\n"} {
-		got, err := extractTranscript(resp)
+func TestParseSpeechResponseEmpty(t *testing.T) {
+	for _, resp := range []string{"{}", `{"results":[]}`, `{"results":[{"alternatives":[]}]}`} {
+		got, err := parseSpeechResponse([]byte(resp))
 		if err != nil {
-			t.Fatalf("extractTranscript(%q) error: %v", resp, err)
+			t.Fatalf("parseSpeechResponse(%q) error: %v", resp, err)
 		}
-		if *got != "" {
-			t.Errorf("extractTranscript(%q) = %q, want empty", resp, *got)
+		if got.Text != "" || len(got.Words) != 0 {
+			t.Errorf("parseSpeechResponse(%q) = %+v, want empty", resp, got)
 		}
+	}
+}
+
+func TestParseSpeechResponseMalformed(t *testing.T) {
+	if _, err := parseSpeechResponse([]byte("not json")); err == nil {
+		t.Error("malformed response must error")
 	}
 }
 
@@ -59,6 +90,18 @@ func TestParseRetryAfter(t *testing.T) {
 	if got := parseRetryAfter(""); got != 0 {
 		t.Errorf("parseRetryAfter(empty) = %v, want 0", got)
 	}
+}
+
+type recordingSpeechRequest struct {
+	Config struct {
+		Encoding              string `json:"encoding"`
+		SampleRateHertz       int    `json:"sampleRateHertz"`
+		LanguageCode          string `json:"languageCode"`
+		EnableWordTimeOffsets bool   `json:"enableWordTimeOffsets"`
+	} `json:"config"`
+	Audio struct {
+		Content string `json:"content"`
+	} `json:"audio"`
 }
 
 // The retry loop must resend the full body: reusing one http.Request
@@ -89,54 +132,49 @@ func TestTranscribeWAVRetriesWithFullBody(t *testing.T) {
 			conn.Close()
 			return
 		}
-		retryBodyLen.Store(int32(len(body)))
-		fmt.Fprintln(w, `{"result":[{"alternative":[{"transcript":"hey there"}]}]}`)
+		var req recordingSpeechRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Errorf("bad request JSON: %v", err)
+			return
+		}
+		if req.Config.Encoding != "LINEAR16" || req.Config.SampleRateHertz != 16000 ||
+			req.Config.LanguageCode != "en-US" || !req.Config.EnableWordTimeOffsets {
+			t.Errorf("unexpected config: %+v", req.Config)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(req.Audio.Content)
+		if err != nil {
+			t.Errorf("audio content not base64: %v", err)
+			return
+		}
+		retryBodyLen.Store(int32(len(decoded)))
+		if string(decoded) != string(payload) {
+			t.Error("audio content changed on retry")
+		}
+		fmt.Fprintln(w, `{"results":[{"alternatives":[{"transcript":"hey there","words":[
+		  {"startTime":"0s","endTime":"0.5s","word":"hey"},
+		  {"startTime":"0.5s","endTime":"1s","word":"there"}]}]}]}`)
 	}))
 	defer srv.Close()
 
 	old := apiURLFormat
-	apiURLFormat = srv.URL + "/recognize?lang=%s&key=%s"
+	apiURLFormat = srv.URL + "?key=%s"
 	defer func() { apiURLFormat = old }()
 
 	got, err := TranscribeWAV(context.Background(), wav, "en-US")
 	if err != nil {
 		t.Fatalf("TranscribeWAV = %v", err)
 	}
-	if *got != "hey there" {
-		t.Errorf("TranscribeWAV = %q, want %q", *got, "hey there")
+	if got.Text != "hey there" {
+		t.Errorf("TranscribeWAV text = %q, want %q", got.Text, "hey there")
+	}
+	if len(got.Words) != 2 || got.Words[0].Text != "hey" || got.Words[1].Text != "there" {
+		t.Errorf("TranscribeWAV words = %+v, want hey+there", got.Words)
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("server saw %d requests, want 2", calls.Load())
 	}
 	if retryBodyLen.Load() != wavSize {
-		t.Errorf("retry sent %d bytes, want full %d", retryBodyLen.Load(), wavSize)
-	}
-}
-
-func TestExtractTranscriptMultiResult(t *testing.T) {
-	resp := `{"result":[{"alternative":[{"transcript":"hello"}]},{"alternative":[{"transcript":"world"}]}]}`
-	got, err := extractTranscript(resp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if *got != "hello world" {
-		t.Errorf("got %q, want %q", *got, "hello world")
-	}
-}
-
-func TestStripWavHeader(t *testing.T) {
-	// RIFF/WAVE with a "data" subchunk: only samples survive.
-	wav := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00"), make([]byte, 16)...)
-	wav = append(wav, []byte("data\x04\x00\x00\x00")...)
-	wav = append(wav, 1, 2, 3, 4)
-	got := stripWavHeader(wav)
-	if len(got) != 4 || got[0] != 1 || got[3] != 4 {
-		t.Errorf("stripWavHeader kept %d bytes, want 4 sample bytes", len(got))
-	}
-
-	plain := []byte{9, 8, 7}
-	if got := stripWavHeader(plain); len(got) != 3 {
-		t.Errorf("non-WAV input must pass through untouched, got %d bytes", len(got))
+		t.Errorf("retry sent %d audio bytes, want full %d", retryBodyLen.Load(), wavSize)
 	}
 }
 
@@ -168,7 +206,7 @@ func TestTranscribeWAVCanceledContext(t *testing.T) {
 	defer srv.Close()
 
 	old := apiURLFormat
-	apiURLFormat = srv.URL + "/recognize?lang=%s&key=%s"
+	apiURLFormat = srv.URL + "?key=%s"
 	defer func() { apiURLFormat = old }()
 
 	wav := filepath.Join(t.TempDir(), "chunk.wav")

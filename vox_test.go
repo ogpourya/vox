@@ -83,15 +83,6 @@ func TestResultKeys(t *testing.T) {
 	}
 }
 
-func TestJoinOrdered(t *testing.T) {
-	if got := joinOrdered([]string{"hello", "", "   ", "world"}); got != "hello world" {
-		t.Errorf("joinOrdered with gaps = %q, want %q", got, "hello world")
-	}
-	if got := joinOrdered([]string{"", "  "}); got != "" {
-		t.Errorf("joinOrdered all-empty = %q, want %q", got, "")
-	}
-}
-
 func TestChunkErrorClassification(t *testing.T) {
 	if transcribe.IsRetryable(&transcribe.APIError{StatusCode: 400, Body: "bad lang"}) {
 		t.Error("400 client errors must not be retried")

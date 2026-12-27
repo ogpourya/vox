@@ -22,7 +22,6 @@ import (
 	"github.com/ogpourya/vox/tts"
 )
 
-const chunkDuration = 15.0
 const maxConcurrentUploads = 10
 const maxRetries = 10
 
@@ -169,14 +168,14 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 
 	type chunkResult struct {
 		index int
-		text  string
+		res   *transcribe.Result
 		err   error
 	}
 
 	resultsChan := make(chan chunkResult, len(chunks))
 	var chunkWg sync.WaitGroup
 
-	for i, chunkPath := range chunks {
+	for i, chunk := range chunks {
 		chunkWg.Add(1)
 
 		go func(idx int, path string) {
@@ -189,14 +188,14 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 				return
 			}
 
-			var txt *string
+			var res *transcribe.Result
 			var err error
 			var waited time.Duration
 
 		retry:
 			for attempt := 1; attempt <= maxRetries; attempt++ {
 				// Chunks are already 16kHz mono: no redundant re-encode.
-				txt, err = transcribe.TranscribeWAV(ctx, path, lang)
+				res, err = transcribe.TranscribeWAV(ctx, path, lang)
 				if err == nil {
 					break
 				}
@@ -238,18 +237,14 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 				}
 			}
 
-			res := chunkResult{index: idx, err: err}
-			if txt != nil {
-				res.text = *txt
-			}
-			resultsChan <- res
-		}(i, chunkPath)
+			resultsChan <- chunkResult{index: idx, res: res, err: err}
+		}(i, chunk.path)
 	}
 
 	chunkWg.Wait()
 	close(resultsChan)
 
-	orderedText := make([]string, len(chunks))
+	ordered := make([]*transcribe.Result, len(chunks))
 	var errs []string
 	var firstErr error
 
@@ -259,9 +254,9 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 			if firstErr == nil {
 				firstErr = res.err
 			}
-			// We just leave this index empty in orderedText
+			// We just leave this index empty in ordered
 		} else {
-			orderedText[res.index] = res.text
+			ordered[res.index] = res.res
 		}
 	}
 
@@ -274,7 +269,7 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 		log.Printf("⚠️ Warning: Failed to transcribe chunks: %v (skipping them)", errs)
 	}
 
-	fullText := joinOrdered(orderedText)
+	fullText := mergeTranscripts(chunks, ordered)
 	return &fullText, nil
 }
 
@@ -446,18 +441,6 @@ func resultKeys(files []string) []string {
 		}
 	}
 	return keys
-}
-
-// joinOrdered joins per-chunk texts, skipping empty slots left by silent
-// or failed chunks so no double spaces appear.
-func joinOrdered(texts []string) string {
-	parts := make([]string, 0, len(texts))
-	for _, t := range texts {
-		if trimmed := strings.TrimSpace(t); trimmed != "" {
-			parts = append(parts, trimmed)
-		}
-	}
-	return strings.Join(parts, " ")
 }
 
 func uniqueFiles(files []string) []string {

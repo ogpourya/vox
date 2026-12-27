@@ -1,0 +1,130 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/ogpourya/vox/transcribe"
+)
+
+func TestMergeTranscriptsDedupesOverlap(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "customer", Start: 1.0, End: 1.5},
+			{Text: "personal", Start: 2.0, End: 2.6},
+			{Text: "training", Start: 2.7, End: 3.1},
+			{Text: "hello", Start: 12.8, End: 13.2},
+		}},
+		{Words: []transcribe.Word{
+			{Text: "lo", Start: 0.0, End: 0.2},    // abs 13.0-13.2: clipped copy of "hello"
+			{Text: "world", Start: 0.5, End: 1.0}, // abs 13.5-14.0
+			{Text: "again", Start: 1.2, End: 1.6}, // abs 14.2-14.6
+		}},
+	}
+	got := mergeTranscripts(chunks, results)
+	want := "customer personal training hello world again"
+	if got != want {
+		t.Errorf("mergeTranscripts = %q, want %q", got, want)
+	}
+}
+
+func TestMergeTranscriptsPicksUnclippedWord(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "we", Start: 1.0, End: 1.3},
+			{Text: "train", Start: 14.6, End: 15.0}, // clipped at chunk end, edge 0
+		}},
+		{Words: []transcribe.Word{
+			{Text: "training", Start: 1.6, End: 2.1}, // abs 14.6-15.1, whole in chunk
+			{Text: "after", Start: 2.5, End: 3.0},    // abs 15.5-16.0
+		}},
+	}
+	got := mergeTranscripts(chunks, results)
+	want := "we training after"
+	if got != want {
+		t.Errorf("mergeTranscripts = %q, want %q", got, want)
+	}
+}
+
+func TestMergeTranscriptsFragmentAtNextStart(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "hello", Start: 12.8, End: 13.2},
+			{Text: "there", Start: 13.4, End: 13.8},
+		}},
+		{Words: []transcribe.Word{
+			{Text: "lo", Start: 0.0, End: 0.2},     // clipped at next start: abs 13.0-13.2
+			{Text: "there", Start: 0.4, End: 0.8},  // abs 13.4-13.8
+			{Text: "friend", Start: 1.0, End: 1.4}, // abs 14.0-14.4
+		}},
+	}
+	got := mergeTranscripts(chunks, results)
+	if want := "hello there friend"; got != want {
+		t.Errorf("mergeTranscripts = %q, want %q", got, want)
+	}
+}
+
+func TestMergeTranscriptsConflictKeepsOne(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{{Text: "cant", Start: 13.0, End: 13.5}}}, // abs 13.0-13.5, edge 1.5
+		{Words: []transcribe.Word{{Text: "can't", Start: 0.05, End: 0.5}}}, // abs 13.05-13.5, edge 0.05
+	}
+	got := mergeTranscripts(chunks, results)
+	if got != "cant" {
+		t.Errorf("mergeTranscripts = %q, want %q", got, "cant")
+	}
+}
+
+func TestMergeTranscriptsShiftedTimestampsDedupe(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{{Text: "night", Start: 13.2, End: 13.6}}}, // abs 13.2-13.6
+		{Words: []transcribe.Word{{Text: "night", Start: 0.6, End: 0.8}}},   // abs 13.6-13.8
+	}
+	if got := mergeTranscripts(chunks, results); got != "night" {
+		t.Errorf("mergeTranscripts = %q, want single %q", got, "night")
+	}
+}
+
+func TestMergeTranscriptsShiftedClippedWord(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{{Text: "train", Start: 14.8, End: 15.0}}},  // clipped, edge 0
+		{Words: []transcribe.Word{{Text: "training", Start: 2.0, End: 2.4}}}, // abs 15.0-15.4, edge 2.0
+	}
+	if got := mergeTranscripts(chunks, results); got != "training" {
+		t.Errorf("mergeTranscripts = %q, want %q", got, "training")
+	}
+}
+
+func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{{Text: "one", Start: 1, End: 1.4}}},
+		nil,
+		{Words: []transcribe.Word{{Text: "three", Start: 1, End: 1.5}}},
+	}
+	if got := mergeTranscripts(chunks, results); got != "one three" {
+		t.Errorf("mergeTranscripts = %q, want %q", got, "one three")
+	}
+}
+
+func TestMergeTranscriptsTextFallback(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Text: "no timings here"},
+		nil,
+	}
+	if got := mergeTranscripts(chunks, results); got != "no timings here" {
+		t.Errorf("mergeTranscripts = %q, want text fallback", got)
+	}
+}
+
+func TestMergeTranscriptsEmpty(t *testing.T) {
+	if got := mergeTranscripts(nil, nil); got != "" {
+		t.Errorf("mergeTranscripts = %q, want empty", got)
+	}
+}
