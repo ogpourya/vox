@@ -213,13 +213,15 @@ func TestMergeTranscriptsPrefersFullWordInShortTail(t *testing.T) {
 }
 
 func TestMergeTranscriptsSimilarWordConflict(t *testing.T) {
-	chunks := []audioChunk{{start: 25.68, end: 40.68, pad: 0.1}, {start: 38.18, end: 46.63, pad: 0.1}}
+	// Real timestamps: centers differ by exactly 0.1s, which floating point
+	// can land just above the tolerance.
+	chunks := []audioChunk{{start: 25.7, end: 40.7, pad: 0.1}, {start: 38.2, end: 53.2, pad: 0.1}}
 	results := []*transcribe.Result{
 		{Words: []transcribe.Word{
-			{Text: "pauses", Start: 12.40, End: 13.10}, // abs 37.98-38.68
+			{Text: "pauses", Start: 12.3, End: 13.0}, // abs 37.9-38.6
 		}},
 		{Words: []transcribe.Word{
-			{Text: "causes", Start: 0.0, End: 0.5}, // abs 38.08-38.58
+			{Text: "causes", Start: 0.0, End: 0.5}, // abs 38.1-38.6
 		}},
 	}
 	if got := mergeTranscripts(chunks, results); got != "pauses" {
