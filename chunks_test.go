@@ -85,6 +85,9 @@ func chunkContent(t *testing.T, path string) []byte {
 
 func probeChunkDuration(t *testing.T, path string) float64 {
 	t.Helper()
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not in PATH")
+	}
 	out, err := exec.Command("ffprobe", "-v", "error",
 		"-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path).Output()
 	if err != nil {
