@@ -212,13 +212,7 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 				if attempt == maxRetries {
 					break
 				}
-				wait := time.Second * time.Duration(attempt)
-				var apiErr *transcribe.APIError
-				if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
-					wait = min(apiErr.RetryAfter, time.Minute)
-				}
-				// Jitter so concurrent chunks don't hammer the shared key in lockstep.
-				wait = wait/2 + time.Duration(rand.Int63n(int64(wait/2)+1))
+				wait := chunkRetryWait(attempt, err)
 				if waited+wait > maxChunkWait {
 					if debug {
 						fmt.Fprintf(os.Stderr, "❌ Chunk %d giving up after %v of backoff: %v\n", idx, waited, err)
@@ -272,6 +266,18 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 
 	fullText := mergeTranscripts(chunks, ordered)
 	return &fullText, nil
+}
+
+// chunkRetryWait returns how long to wait before retrying a failed chunk.
+// A server-specified Retry-After is honored exactly (capped at 1m); fallback
+// waits are jittered so concurrent chunks don't hammer the shared key in lockstep.
+func chunkRetryWait(attempt int, err error) time.Duration {
+	var apiErr *transcribe.APIError
+	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+		return min(apiErr.RetryAfter, time.Minute)
+	}
+	wait := time.Second * time.Duration(attempt)
+	return wait/2 + time.Duration(rand.Int63n(int64(wait/2)+1))
 }
 
 func checkFFmpegAndProbe() {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ogpourya/vox/transcribe"
 )
@@ -103,6 +104,24 @@ func TestResultKeys(t *testing.T) {
 	got = resultKeys([]string{"a/talk.mp3", "b/talk.mp3"})
 	if got[0] != "a/talk.mp3" || got[1] != "b/talk.mp3" {
 		t.Errorf("colliding basenames must keep full paths, got %q", got)
+	}
+}
+
+func TestChunkRetryWait(t *testing.T) {
+	// Server-specified delays are honored exactly (no jitter), capped at 1m.
+	if got := chunkRetryWait(1, &transcribe.APIError{StatusCode: 429, RetryAfter: 34 * time.Second}); got != 34*time.Second {
+		t.Errorf("server RetryAfter 34s: got %v, want exactly 34s", got)
+	}
+	if got := chunkRetryWait(1, &transcribe.APIError{StatusCode: 429, RetryAfter: 10 * time.Minute}); got != time.Minute {
+		t.Errorf("server RetryAfter 10m: got %v, want capped 1m", got)
+	}
+	// Fallback waits stay jittered within [wait/2, wait].
+	for attempt := 1; attempt <= 3; attempt++ {
+		base := time.Duration(attempt) * time.Second
+		got := chunkRetryWait(attempt, &transcribe.APIError{StatusCode: 500})
+		if got < base/2 || got > base {
+			t.Errorf("attempt %d fallback = %v, want in [%v, %v]", attempt, got, base/2, base)
+		}
 	}
 }
 
