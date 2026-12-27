@@ -66,6 +66,10 @@ func TestIsSTTInput(t *testing.T) {
 	if err := os.Mkdir(sub, 0755); err != nil {
 		t.Fatal(err)
 	}
+	audioDir := filepath.Join(dir, "folder.mp3")
+	if err := os.Mkdir(audioDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	cases := []struct {
 		name string
@@ -76,6 +80,7 @@ func TestIsSTTInput(t *testing.T) {
 		{"existing audio file", []string{audio}, true},
 		{"existing regular file", []string{text}, true},
 		{"directory is never audio", []string{sub}, false},
+		{"directory named .mp3 is still not audio", []string{audioDir}, false},
 		{"plain text is spoken", []string{"hey there buddy"}, false},
 		{"empty arg ignored", []string{""}, false},
 		{"mixed text and audio routes to STT", []string{"hello", audio}, true},

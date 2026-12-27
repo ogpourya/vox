@@ -325,14 +325,19 @@ func isSTTInput(args []string) bool {
 		if strings.TrimSpace(a) == "" {
 			continue
 		}
+		if info, err := os.Stat(a); err == nil {
+			if info.IsDir() {
+				continue
+			}
+			if info.Mode().IsRegular() {
+				return true
+			}
+		}
 		lower := strings.ToLower(a)
 		for _, ext := range audioExts {
 			if strings.HasSuffix(lower, ext) {
 				return true
 			}
-		}
-		if info, err := os.Stat(a); err == nil && info.Mode().IsRegular() {
-			return true
 		}
 	}
 	return false
