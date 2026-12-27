@@ -181,22 +181,23 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 
 		go func(idx int, path string) {
 			defer chunkWg.Done()
-			select {
-			case uploadSem <- struct{}{}:
-				defer func() { <-uploadSem }()
-			case <-ctx.Done():
-				resultsChan <- chunkResult{index: idx, err: ctx.Err()}
-				return
-			}
-
 			var res *transcribe.Result
 			var err error
 			var waited time.Duration
 
 		retry:
 			for attempt := 1; attempt <= maxRetries; attempt++ {
+				// Hold an upload slot only for the request, not for backoff,
+				// so a rate-limited chunk doesn't block healthy ones.
+				select {
+				case uploadSem <- struct{}{}:
+				case <-ctx.Done():
+					err = ctx.Err()
+					break retry
+				}
 				// Chunks are already 16kHz mono: no redundant re-encode.
 				res, err = transcribe.TranscribeWAV(ctx, path, lang)
+				<-uploadSem
 				if err == nil {
 					break
 				}
