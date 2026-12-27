@@ -21,6 +21,39 @@ import (
 	"time"
 )
 
+func TestBuildSpeechRequest(t *testing.T) {
+	audio := []byte{0, 1, 2, 250, 251, 252}
+	for _, lang := range []string{"en-US", `quote"lang`} {
+		body, err := buildSpeechRequest(audio, lang)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got recordingSpeechRequest
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("lang %q: invalid JSON body: %v", lang, err)
+		}
+		if got.Config.LanguageCode != lang || got.Config.Encoding != "LINEAR16" ||
+			got.Config.SampleRateHertz != 16000 || !got.Config.EnableWordTimeOffsets {
+			t.Errorf("lang %q: config = %+v", lang, got.Config)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(got.Audio.Content)
+		if err != nil || string(decoded) != string(audio) {
+			t.Errorf("lang %q: audio content mismatch (%v)", lang, err)
+		}
+	}
+}
+
+func BenchmarkBuildSpeechRequest(b *testing.B) {
+	audio := make([]byte, 15*32000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := buildSpeechRequest(audio, "en-US"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestParseSpeechResponseWithWords(t *testing.T) {
 	resp := `{
 	  "results": [

@@ -119,20 +119,11 @@ func TranscribeWAV(ctx context.Context, wavPath, lang string) (*Result, error) {
 	return transcribeWavFile(ctx, wavPath, lang)
 }
 
-type speechRequest struct {
-	Config speechConfig `json:"config"`
-	Audio  speechAudio  `json:"audio"`
-}
-
 type speechConfig struct {
 	Encoding              string `json:"encoding"`
 	SampleRateHertz       int    `json:"sampleRateHertz"`
 	LanguageCode          string `json:"languageCode"`
 	EnableWordTimeOffsets bool   `json:"enableWordTimeOffsets"`
-}
-
-type speechAudio struct {
-	Content string `json:"content"`
 }
 
 type speechResponse struct {
@@ -154,15 +145,7 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*Result, erro
 		return nil, fmt.Errorf("failed to read WAV file: %w", err)
 	}
 
-	reqBody, err := json.Marshal(speechRequest{
-		Config: speechConfig{
-			Encoding:              "LINEAR16",
-			SampleRateHertz:       16000,
-			LanguageCode:          lang,
-			EnableWordTimeOffsets: true,
-		},
-		Audio: speechAudio{Content: base64.StdEncoding.EncodeToString(audioData)},
-	})
+	reqBody, err := buildSpeechRequest(audioData, lang)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode request: %w", err)
 	}
@@ -216,6 +199,34 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*Result, erro
 		return nil, &TransportError{Err: err}
 	}
 	return res, nil
+}
+
+// buildSpeechRequest encodes the recognize JSON body, streaming the base64
+// audio directly into the buffer to avoid a second full-size copy.
+func buildSpeechRequest(audioData []byte, lang string) ([]byte, error) {
+	cfgJSON, err := json.Marshal(speechConfig{
+		Encoding:              "LINEAR16",
+		SampleRateHertz:       16000,
+		LanguageCode:          lang,
+		EnableWordTimeOffsets: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	b.Grow(len(cfgJSON) + base64.StdEncoding.EncodedLen(len(audioData)) + 32)
+	b.WriteString(`{"config":`)
+	b.Write(cfgJSON)
+	b.WriteString(`,"audio":{"content":"`)
+	enc := base64.NewEncoder(base64.StdEncoding, &b)
+	if _, err := enc.Write(audioData); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	b.WriteString(`"}}`)
+	return b.Bytes(), nil
 }
 
 func parseSpeechResponse(body []byte) (*Result, error) {
