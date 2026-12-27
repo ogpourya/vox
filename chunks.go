@@ -24,6 +24,10 @@ const (
 	strideBytes      = int(chunkDuration-chunkOverlap) * bytesPerSecond
 	snapWindowBytes  = bytesPerSecond / 2  // 0.5s lookback for a quiet cut point
 	energyFrameBytes = bytesPerSecond / 50 // 20ms energy frames
+	// Buffer half a second past a full chunk before cutting it, so a file
+	// ending just after a 15s boundary lands in that chunk instead of a tiny
+	// extra tail chunk (which would cost a whole API request).
+	tailSlackBytes = bytesPerSecond / 2
 	// chunkPadSeconds of leading silence stops STT garbling the clipped word
 	// a chunk starts on; word timestamps come back relative to the padded file.
 	chunkPadSeconds = 0.1
@@ -92,7 +96,7 @@ func splitChunks(ctx context.Context, file, dir string) ([]audioChunk, error) {
 		if n > 0 {
 			buf = append(buf, readBuf[:n]...)
 			total += n
-			for len(buf) >= chunkBytes {
+			for len(buf) >= chunkBytes+tailSlackBytes {
 				if err := emit(buf[:chunkBytes]); err != nil {
 					_ = cmd.Process.Kill()
 					_ = cmd.Wait()

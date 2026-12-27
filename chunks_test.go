@@ -104,6 +104,7 @@ func TestSplitChunksSampleAccurateSpans(t *testing.T) {
 	}{
 		{5, []chunkSpan{{0, 5}}},
 		{15, []chunkSpan{{0, 15}}},
+		{15.2, []chunkSpan{{0, 15.2}}},
 		{16.5, []chunkSpan{{0, 15}, {13, 16.5}}},
 		{28, []chunkSpan{{0, 15}, {13, 28}}},
 		{32, []chunkSpan{{0, 15}, {13, 28}, {26, 32}}},
