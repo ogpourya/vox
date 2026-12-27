@@ -201,6 +201,56 @@ func BenchmarkSplitChunks(b *testing.B) {
 	}
 }
 
+func TestSplitChunksMixedAudioMatchesSource(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not in PATH")
+	}
+	file := filepath.Join(t.TempDir(), "mixed.wav")
+	// 12s tone, 1.2s silence, 11s tone, 0.3s silence, 9s tone, 4s silence, 15s tone
+	cmd := exec.Command("ffmpeg", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=12:sample_rate=16000",
+		"-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=1.2",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=11:sample_rate=16000",
+		"-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=0.3",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=9:sample_rate=16000",
+		"-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=4",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=15:sample_rate=16000",
+		"-filter_complex", "[0:a][1:a][2:a][3:a][4:a][5:a][6:a]concat=n=7:v=0:a=1",
+		"-ar", "16000", "-ac", "1", file)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg failed to create test audio: %v: %s", err, out)
+	}
+	ref := decodeRef(t, file)
+	chunks, err := splitChunks(context.Background(), file, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunks) < 4 {
+		t.Fatalf("got only %d chunks for %ds audio", len(chunks), len(ref)/32000)
+	}
+	dur := float64(len(ref)) / 32000
+	if chunks[0].start != 0 || math.Abs(chunks[len(chunks)-1].end-dur) > 0.01 {
+		t.Errorf("chunks do not cover audio: first %v, last end %v, dur %v", chunks[0].start, chunks[len(chunks)-1].end, dur)
+	}
+	for i, c := range chunks {
+		length := c.end - c.start
+		if length <= 0 || length > chunkDuration+0.5+1e-6 {
+			t.Errorf("chunk %d bad length %v", i, length)
+		}
+		if i > 0 {
+			prev := chunks[i-1]
+			if overlap := prev.end - c.start; overlap < chunkOverlap-1e-6 {
+				t.Errorf("chunk %d overlap with prev = %v, want >= %v", i, overlap, chunkOverlap)
+			}
+		}
+		pcm := chunkContent(t, c.path)
+		off := int(math.Round(c.start * 32000))
+		if !bytes.Equal(pcm, ref[off:off+len(pcm)]) {
+			t.Errorf("chunk %d PCM differs from source at offset %d", i, off)
+		}
+	}
+}
+
 func TestQuietestStart(t *testing.T) {
 	const planned = 24000 // 0.75s into the buffer; window starts at 8000
 	tone := make([]byte, 32000)

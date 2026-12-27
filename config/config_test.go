@@ -21,6 +21,13 @@ func TestAPIKeyEnvOverride(t *testing.T) {
 	}
 }
 
+func TestAPIKeyEnvOverrideTrimsSpace(t *testing.T) {
+	t.Setenv("VOX_GOOGLE_API_KEY", "  override-key\n")
+	if got := APIKey(); got != "override-key" {
+		t.Errorf("APIKey() = %q, want trimmed override", got)
+	}
+}
+
 func TestAPIKeyDefault(t *testing.T) {
 	if err := os.Unsetenv("VOX_GOOGLE_API_KEY"); err != nil {
 		t.Fatal(err)

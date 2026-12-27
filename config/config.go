@@ -1,7 +1,10 @@
 // Package config holds shared endpoint and credential settings.
 package config
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 const (
 	// GoogleSpeechAPIKey is intentionally hardcoded and shared by both
@@ -14,7 +17,7 @@ const (
 // APIKey returns the shared Google key, overridable via VOX_GOOGLE_API_KEY
 // so a quota-exhausted key can be rotated without a code change.
 func APIKey() string {
-	if k := os.Getenv("VOX_GOOGLE_API_KEY"); k != "" {
+	if k := strings.TrimSpace(os.Getenv("VOX_GOOGLE_API_KEY")); k != "" {
 		return k
 	}
 	return GoogleSpeechAPIKey
