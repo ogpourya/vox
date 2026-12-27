@@ -255,6 +255,28 @@ func TestTranscribeWAVReusesConnectionsAcrossConcurrentChunks(t *testing.T) {
 	}
 }
 
+func TestMalformedOKResponseIsRetryable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "<html>temporary gateway page</html>")
+	}))
+	defer srv.Close()
+	old := apiURLFormat
+	apiURLFormat = srv.URL + "?key=%s"
+	defer func() { apiURLFormat = old }()
+
+	wav := filepath.Join(t.TempDir(), "chunk.wav")
+	if err := os.WriteFile(wav, []byte{1, 2, 3}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := TranscribeWAV(context.Background(), wav, "en-US")
+	if err == nil {
+		t.Fatal("want error for non-JSON response")
+	}
+	if !IsRetryable(err) {
+		t.Errorf("malformed 200 response must be retryable, got %v", err)
+	}
+}
+
 func TestParseRetryDelay(t *testing.T) {
 	body := []byte(`{"error":{"code":429,"message":"Quota exceeded","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"34s"}]}}`)
 	if got := parseRetryDelay("", body); got != 34*time.Second {

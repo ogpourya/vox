@@ -210,7 +210,12 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*Result, erro
 		}
 	}
 
-	return parseSpeechResponse(body)
+	res, err := parseSpeechResponse(body)
+	if err != nil {
+		// A 200 with a broken body (proxy page, truncated JSON) is transient.
+		return nil, &TransportError{Err: err}
+	}
+	return res, nil
 }
 
 func parseSpeechResponse(body []byte) (*Result, error) {
@@ -226,8 +231,8 @@ func parseSpeechResponse(body []byte) (*Result, error) {
 			continue
 		}
 		alt := result.Alternatives[0]
-		if strings.TrimSpace(alt.Transcript) != "" {
-			parts = append(parts, alt.Transcript)
+		if transcript := strings.TrimSpace(alt.Transcript); transcript != "" {
+			parts = append(parts, transcript)
 		}
 		for _, w := range alt.Words {
 			res.Words = append(res.Words, Word{

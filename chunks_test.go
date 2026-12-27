@@ -197,6 +197,15 @@ func BenchmarkSplitChunks(b *testing.B) {
 	}
 }
 
+func TestSplitChunksCanceledContextFails(t *testing.T) {
+	file := makeTestAudio(t, t.TempDir(), 5)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := splitChunks(ctx, file, t.TempDir()); err == nil {
+		t.Error("canceled context must fail to split")
+	}
+}
+
 func TestSplitChunksInvalidFileFails(t *testing.T) {
 	bad := filepath.Join(t.TempDir(), "bad.wav")
 	if err := os.WriteFile(bad, []byte("not audio"), 0644); err != nil {
