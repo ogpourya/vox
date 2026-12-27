@@ -178,6 +178,38 @@ func TestTranscribeWAVRetriesWithFullBody(t *testing.T) {
 	}
 }
 
+func TestTranscribeWAVNoTrailingSleepAfterLastAttempt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("test server does not support hijacking")
+			return
+		}
+		conn, _, _ := hj.Hijack()
+		conn.Close()
+	}))
+	defer srv.Close()
+
+	old := apiURLFormat
+	apiURLFormat = srv.URL + "?key=%s"
+	defer func() { apiURLFormat = old }()
+
+	wav := filepath.Join(t.TempDir(), "chunk.wav")
+	if err := os.WriteFile(wav, []byte{1, 2, 3}, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if _, err := TranscribeWAV(context.Background(), wav, "en-US"); err == nil {
+		t.Fatal("want error from closed connections")
+	}
+	// Three attempts sleep 1s + 2s between them (~3s); sleeping after the
+	// final failed attempt too would push this past 5s.
+	if elapsed := time.Since(start); elapsed > 4500*time.Millisecond {
+		t.Errorf("took %v, want no sleep after the final attempt", elapsed)
+	}
+}
+
 func TestParseRetryAfterDate(t *testing.T) {
 	future := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
 	if got := parseRetryAfter(future); got <= 0 {

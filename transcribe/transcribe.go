@@ -174,6 +174,9 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*Result, erro
 		if lastErr == nil {
 			break
 		}
+		if i+1 == maxHTTPAttempts {
+			break
+		}
 		select {
 		case <-ctx.Done():
 			return nil, &TransportError{Err: fmt.Errorf("HTTP request error after retries: %w", ctx.Err())}
