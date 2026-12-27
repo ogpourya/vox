@@ -46,7 +46,8 @@ type audioChunk struct {
 }
 
 // splitChunks decodes file once to 16kHz mono s16le and writes overlapping
-// 15s WAV chunks (13s stride), returning them in order with source ranges.
+// 15s WAV chunks (13s stride, final chunk up to 15.5s), returning them in
+// order with source ranges.
 func splitChunks(ctx context.Context, file, dir string) ([]audioChunk, error) {
 	cmd := exec.CommandContext(ctx, "ffmpeg",
 		"-v", "error",

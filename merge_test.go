@@ -188,6 +188,17 @@ func TestMergeTranscriptsShiftedShortWordsNoCascade(t *testing.T) {
 	}
 }
 
+func TestMergeTranscriptsZeroDurationDuplicates(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{{Text: "x", Start: 14.0, End: 14.0}}},
+		{Words: []transcribe.Word{{Text: "x", Start: 1.0, End: 1.0}}}, // abs 14.0
+	}
+	if got := mergeTranscripts(chunks, results); got != "x" {
+		t.Errorf("mergeTranscripts = %q, want single %q", got, "x")
+	}
+}
+
 func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
 	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
 	results := []*transcribe.Result{
