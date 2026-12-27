@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ogpourya/vox/config"
 	"time"
 )
 
@@ -432,6 +434,159 @@ func TestAPIErrorTruncates(t *testing.T) {
 	}
 	if err.Body != strings.Repeat("x", 10000) {
 		t.Error("Error() must not mutate the stored body")
+	}
+}
+
+func TestParseWebSpeechResponsePicksLongestAlternative(t *testing.T) {
+	body := []byte("{\"result\":[]}\n" +
+		"{\"result\":[{\"alternative\":[{\"transcript\":\"سلام سلام\",\"confidence\":0.93}," +
+		"{\"transcript\":\"سلام سلام این یه تست کامل\"}],\"result_index\":0}]}\n")
+	got, err := parseWebSpeechResponse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "سلام سلام این یه تست کامل" {
+		t.Errorf("parseWebSpeechResponse = %q, want longest alternative", got)
+	}
+}
+
+func TestParseWebSpeechResponseMultipleResults(t *testing.T) {
+	body := []byte("{\"result\":[{\"alternative\":[{\"transcript\":\"hello\"}]}," +
+		"{\"alternative\":[{\"transcript\":\"world there\"},{\"transcript\":\"world\"}]}]}\n")
+	got, err := parseWebSpeechResponse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "hello world there" {
+		t.Errorf("parseWebSpeechResponse = %q, want %q", got, "hello world there")
+	}
+}
+
+// wavWithSpeech writes 16kHz mono s16le WAV: speech amplitude alternating
+// +amp/-amp for the first speechSec seconds, silence for the rest.
+func wavWithSpeech(seconds, speechSec float64, amp int16) []byte {
+	const rate = 16000
+	n := int(seconds * rate)
+	pcm := make([]byte, n*2)
+	speechN := int(speechSec * rate)
+	for i := 0; i < speechN; i++ {
+		v := amp
+		if i%2 == 0 {
+			v = -amp
+		}
+		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(v))
+	}
+	var hdr [44]byte
+	copy(hdr[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(hdr[4:8], uint32(36+len(pcm)))
+	copy(hdr[8:12], "WAVE")
+	copy(hdr[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(hdr[16:20], 16)
+	binary.LittleEndian.PutUint16(hdr[20:22], 1)
+	binary.LittleEndian.PutUint16(hdr[22:24], 1)
+	binary.LittleEndian.PutUint32(hdr[24:28], rate)
+	binary.LittleEndian.PutUint32(hdr[28:32], rate*2)
+	binary.LittleEndian.PutUint16(hdr[32:34], 2)
+	binary.LittleEndian.PutUint16(hdr[34:36], 16)
+	copy(hdr[36:40], "data")
+	binary.LittleEndian.PutUint32(hdr[40:44], uint32(len(pcm)))
+	return append(hdr[:], pcm...)
+}
+
+func TestHasUncoveredSpeech(t *testing.T) {
+	// 2s audio: speech for 1.6s, silence for 0.4s.
+	wav := wavWithSpeech(2.0, 1.6, 1000)
+	if !hasUncoveredSpeech(wav, []Word{{Text: "hi", Start: 0, End: 0.4}}) {
+		t.Error("words covering only 0.4s of 1.6s speech must be flagged")
+	}
+	if hasUncoveredSpeech(wav, []Word{{Text: "hi", Start: 0, End: 1.6}}) {
+		t.Error("words covering all speech must not be flagged")
+	}
+	silence := wavWithSpeech(2.0, 0, 0)
+	if hasUncoveredSpeech(silence, nil) {
+		t.Error("silent audio must not be flagged")
+	}
+	if hasUncoveredSpeech([]byte{1, 2, 3}, nil) {
+		t.Error("non-WAV data must not be flagged")
+	}
+}
+
+func TestTranscribeWAVFallsBackWhenCloudTruncates(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not in PATH")
+	}
+	wav := filepath.Join(t.TempDir(), "chunk.wav")
+	if err := os.WriteFile(wav, wavWithSpeech(2.0, 1.6, 1000), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, `{"results":[{"alternatives":[{"transcript":"سلام","words":[
+		  {"startTime":"0s","endTime":"0.4s","word":"سلام"}]}]}]}`)
+	}))
+	defer cloud.Close()
+	var webCalls atomic.Int32
+	var gotLang, gotKey, gotType string
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webCalls.Add(1)
+		gotLang = r.URL.Query().Get("lang")
+		gotKey = r.URL.Query().Get("key")
+		gotType = r.Header.Get("Content-Type")
+		fmt.Fprintln(w, `{"result":[]}`)
+		fmt.Fprintln(w, `{"result":[{"alternative":[{"transcript":"سلام"},{"transcript":"سلام سلام این یه تست"}]}]}`)
+	}))
+	defer web.Close()
+
+	oldAPI, oldWeb := apiURLFormat, webSpeechURLFormat
+	apiURLFormat = cloud.URL + "?key=%s"
+	webSpeechURLFormat = web.URL + "?output=json&lang=%s&key=%s"
+	defer func() { apiURLFormat, webSpeechURLFormat = oldAPI, oldWeb }()
+
+	got, err := TranscribeWAV(context.Background(), wav, "fa-IR")
+	if err != nil {
+		t.Fatalf("TranscribeWAV = %v", err)
+	}
+	if got.Text != "سلام سلام این یه تست" {
+		t.Errorf("Text = %q, want fallback transcript", got.Text)
+	}
+	if len(got.Words) != 0 {
+		t.Errorf("Words = %+v, want none from fallback", got.Words)
+	}
+	if webCalls.Load() != 1 {
+		t.Fatalf("web speech calls = %d, want 1", webCalls.Load())
+	}
+	if gotLang != "fa-IR" || gotKey != config.APIKey() || gotType != "audio/x-flac; rate=16000" {
+		t.Errorf("web request lang=%q key=%q type=%q", gotLang, gotKey, gotType)
+	}
+}
+
+func TestTranscribeWAVSkipsFallbackWhenComplete(t *testing.T) {
+	wav := filepath.Join(t.TempDir(), "chunk.wav")
+	if err := os.WriteFile(wav, wavWithSpeech(2.0, 1.6, 1000), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, `{"results":[{"alternatives":[{"transcript":"full","words":[
+		  {"startTime":"0s","endTime":"1.6s","word":"full"}]}]}]}`)
+	}))
+	defer cloud.Close()
+	var webCalls atomic.Int32
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webCalls.Add(1)
+	}))
+	defer web.Close()
+
+	oldAPI, oldWeb := apiURLFormat, webSpeechURLFormat
+	apiURLFormat = cloud.URL + "?key=%s"
+	webSpeechURLFormat = web.URL + "?lang=%s&key=%s"
+	defer func() { apiURLFormat, webSpeechURLFormat = oldAPI, oldWeb }()
+
+	got, err := TranscribeWAV(context.Background(), wav, "en-US")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != "full" || webCalls.Load() != 0 {
+		t.Errorf("Text=%q webCalls=%d, want no fallback", got.Text, webCalls.Load())
 	}
 }
 
