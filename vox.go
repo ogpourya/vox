@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -159,41 +158,13 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 	}
 	defer os.RemoveAll(tmpDir)
 
-	chunkPattern := filepath.Join(tmpDir, "chunk_%05d.wav")
-
 	if debug {
 		fmt.Fprintf(os.Stderr, "🔪 Splitting audio %s...\n", file)
 	}
 
-	cmd := exec.CommandContext(ctx, "ffmpeg",
-		"-v", "error",
-		"-i", file,
-		"-f", "segment",
-		"-segment_time", fmt.Sprintf("%f", chunkDuration),
-		"-c:a", "pcm_s16le",
-		"-ar", "16000",
-		"-ac", "1",
-		chunkPattern,
-	)
-
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("ffmpeg splitting failed: %s", string(output))
-	}
-
-	entries, err := os.ReadDir(tmpDir)
+	chunks, err := splitChunks(ctx, file, tmpDir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list chunks: %w", err)
-	}
-	var chunks []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".wav") {
-			chunks = append(chunks, filepath.Join(tmpDir, e.Name()))
-		}
-	}
-	sort.Strings(chunks)
-
-	if len(chunks) == 0 {
-		return nil, fmt.Errorf("no audio chunks created")
+		return nil, err
 	}
 
 	type chunkResult struct {

@@ -4,7 +4,7 @@ set -e
 
 echo "Starting tests..."
 
-BIN="go run vox.go"
+BIN="go run ."
 REPO="$(pwd)"
 
 # TTS shares a public API key with rate limits: retry once on 429.
@@ -122,7 +122,7 @@ echo "Passed: TTS save writes valid MP3"
 echo "Test 9: TTS play mode"
 PLAY_DIR="$(mktemp -d)"
 set +e
-(cd "$PLAY_DIR" && go -C "$REPO" run vox.go 'hello play mode' > /dev/null 2>&1)
+(cd "$PLAY_DIR" && go -C "$REPO" run . 'hello play mode' > /dev/null 2>&1)
 exit_code=$?
 set -e
 if [[ $exit_code -ne 0 ]]; then
