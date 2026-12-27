@@ -10,9 +10,9 @@ import (
 )
 
 // TestMergeTranscriptsRandomizedOverlap simulates overlapping chunks of
-// continuous speech with per-chunk timestamp drift, clipped edge-word
-// fragments and jitter, then checks that mergeTranscripts reproduces every
-// spoken word exactly once and in order.
+// continuous speech with per-chunk drift, word-level timestamp jitter,
+// clipped edge-word fragments and monotonic per-chunk timings, then checks
+// that mergeTranscripts reproduces every spoken word exactly once and in order.
 func TestMergeTranscriptsRandomizedOverlap(t *testing.T) {
 	for _, seed := range []int64{1, 7, 42, 99, 2024, 31337} {
 		rng := rand.New(rand.NewSource(seed))
@@ -78,7 +78,7 @@ func TestMergeTranscriptsRandomizedOverlap(t *testing.T) {
 							text = text[len(text)-k:]
 						}
 					}
-					jitter := chunkOffset + (rng.Float64()*2-1)*0.03
+					jitter := chunkOffset*0.5 + (rng.Float64()*2-1)*0.25
 					rs, re := lo+jitter, hi+jitter
 					if rs < prevEnd {
 						rs = prevEnd
