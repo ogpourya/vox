@@ -157,7 +157,8 @@ func timeOverlap(a, b wordOcc) (float64, bool) {
 	if a.chunk == b.chunk {
 		return 0, false
 	}
-	minDur := math.Min(a.end-a.start, b.end-b.start)
+	da, db := a.end-a.start, b.end-b.start
+	minDur, maxDur := math.Min(da, db), math.Max(da, db)
 	if minDur <= 0.01 {
 		if math.Abs(a.start-b.start) <= 0.05 && a.norm == b.norm {
 			return 1, true
@@ -165,8 +166,21 @@ func timeOverlap(a, b wordOcc) (float64, bool) {
 		return 0, false
 	}
 	overlap := math.Min(a.end, b.end) - math.Max(a.start, b.start)
-	if overlap > 0 && overlap/minDur >= 0.5 {
-		return overlap / minDur, true
+	if overlap <= 0 {
+		return 0, false
+	}
+	ratio := overlap / minDur
+	if ratio < 0.5 {
+		return 0, false
+	}
+	if a.norm == b.norm || isFragment(a.norm, b.norm) {
+		return ratio, true
+	}
+	// Different words: only the same slot when both spans line up closely in
+	// absolute time and duration; a tiny word overlapping a neighbour's tail
+	// is timestamp drift, not the same word.
+	if ratio >= 0.6 && overlap >= 0.2 && minDur/maxDur >= 0.5 {
+		return ratio * (minDur / maxDur), true
 	}
 	return 0, false
 }

@@ -151,6 +151,43 @@ func TestMergeTranscriptsKeepsEdgeWordWhenOtherChunkSilent(t *testing.T) {
 	}
 }
 
+func TestMergeTranscriptsShiftedShortWordsNoCascade(t *testing.T) {
+	// Real timings from two chunks 12.52s apart: the second chunk's word times
+	// drift right, so its short words ("words", 0.1s) overlap neighbours.
+	chunks := []audioChunk{
+		{start: 89.02, end: 104.02, pad: 0.1},
+		{start: 101.54, end: 116.54, pad: 0.1},
+	}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "no", Start: 12.60, End: 12.90},
+			{Text: "words", Start: 12.90, End: 13.20},
+			{Text: "lost", Start: 13.20, End: 13.60},
+			{Text: "even", Start: 13.60, End: 13.90},
+			{Text: "when", Start: 13.90, End: 14.10},
+			{Text: "the", Start: 14.10, End: 14.20},
+			{Text: "speech", Start: 14.20, End: 14.70},
+			{Text: "never", Start: 14.70, End: 15.10},
+		}},
+		{Words: []transcribe.Word{
+			{Text: "no", Start: 0.00, End: 0.70},
+			{Text: "words", Start: 0.70, End: 0.80},
+			{Text: "lost", Start: 0.80, End: 1.30},
+			{Text: "even", Start: 1.30, End: 1.50},
+			{Text: "when", Start: 1.50, End: 1.60},
+			{Text: "the", Start: 1.60, End: 1.80},
+			{Text: "speech", Start: 1.80, End: 2.20},
+			{Text: "never", Start: 2.20, End: 2.50},
+			{Text: "pauses", Start: 2.50, End: 3.20},
+		}},
+	}
+	got := mergeTranscripts(chunks, results)
+	want := "no words lost even when the speech never pauses"
+	if got != want {
+		t.Errorf("mergeTranscripts = %q, want %q", got, want)
+	}
+}
+
 func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
 	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
 	results := []*transcribe.Result{
