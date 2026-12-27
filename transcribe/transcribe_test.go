@@ -3,6 +3,7 @@ package transcribe
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -287,6 +289,65 @@ func TestParseRetryDelay(t *testing.T) {
 	}
 	if got := parseRetryDelay("", []byte("not json")); got != 0 {
 		t.Errorf("parseRetryDelay garbage = %v, want 0", got)
+	}
+}
+
+func TestParseSeconds(t *testing.T) {
+	cases := map[string]float64{"1.300s": 1.3, "2s": 2, "0.5s": 0.5, "1.5": 1.5, "garbage": 0, "": 0}
+	for in, want := range cases {
+		if got := parseSeconds(in); math.Abs(got-want) > 1e-9 {
+			t.Errorf("parseSeconds(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestTranscribeConvertsInputToWav(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not in PATH")
+	}
+	in := filepath.Join(t.TempDir(), "input.wav")
+	// 44.1kHz stereo input must arrive at the API as 16kHz mono LINEAR16 WAV.
+	cmd := exec.Command("ffmpeg", "-v", "error", "-y",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=44100",
+		"-ac", "2", in)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg failed to create input: %v: %s", err, out)
+	}
+
+	var gotReq recordingSpeechRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(body, &gotReq); err != nil {
+			t.Errorf("bad request JSON: %v", err)
+		}
+		fmt.Fprintln(w, `{"results":[{"alternatives":[{"transcript":"tone","words":[{"startTime":"0s","endTime":"1s","word":"tone"}]}]}]}`)
+	}))
+	defer srv.Close()
+	old := apiURLFormat
+	apiURLFormat = srv.URL + "?key=%s"
+	defer func() { apiURLFormat = old }()
+
+	res, err := Transcribe(context.Background(), in, "en-US")
+	if err != nil {
+		t.Fatalf("Transcribe = %v", err)
+	}
+	if res.Text != "tone" || len(res.Words) != 1 || res.Words[0].Text != "tone" {
+		t.Errorf("Transcribe result = %+v, want tone", res)
+	}
+	if gotReq.Config.Encoding != "LINEAR16" || gotReq.Config.SampleRateHertz != 16000 || gotReq.Config.LanguageCode != "en-US" {
+		t.Errorf("config = %+v", gotReq.Config)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(gotReq.Audio.Content)
+	if err != nil {
+		t.Fatalf("audio content not base64: %v", err)
+	}
+	if len(decoded) < 44 || string(decoded[0:4]) != "RIFF" || string(decoded[8:12]) != "WAVE" {
+		t.Fatal("converted audio is not a RIFF/WAVE file")
+	}
+	rate := binary.LittleEndian.Uint32(decoded[24:28])
+	channels := binary.LittleEndian.Uint16(decoded[22:24])
+	if rate != 16000 || channels != 1 {
+		t.Errorf("converted audio = %dHz %d channels, want 16000Hz mono", rate, channels)
 	}
 }
 

@@ -10,7 +10,7 @@ Google Speech-to-Text API.
 
 - Audio → text: JSON to stdout, single file, batch, or file list via stdin
 - Text → speech: plays audio directly, or saves MP3 with `-o`
-- Long audio is split into chunks and transcribed concurrently
+- Long audio is decoded once into overlapping 15-second chunks, transcribed concurrently, and stitched by word timestamps so boundary words are never sliced
 - Configurable language (`-lang`), voice (`-voice`), and speaking rate (`-rate`)
 
 ## Install

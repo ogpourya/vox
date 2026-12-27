@@ -297,7 +297,7 @@ func parseRetryAfter(header string) time.Duration {
 
 func convertToWav(ctx context.Context, inputPath, outputPath string) error {
 	// Suppress ffmpeg output to keep logs clean
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-y", "-i", inputPath, "-ar", "16000", "-ac", "1", outputPath)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-y", "-i", inputPath, "-vn", "-ar", "16000", "-ac", "1", outputPath)
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
