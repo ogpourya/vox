@@ -40,6 +40,9 @@ var uploadSem = make(chan struct{}, maxConcurrentUploads)
 // fileSem caps concurrent files for the same reason.
 var fileSem = make(chan struct{}, maxConcurrentFiles)
 
+// transcribeChunk is a variable so tests can stub the network call.
+var transcribeChunk = transcribe.TranscribeWAV
+
 func main() {
 	lang := flag.String("lang", "en-US", "Language code (e.g. en-US, fr, es)")
 	voice := flag.String("voice", "en-US-Casual-K", "TTS voice name")
@@ -196,7 +199,7 @@ func processFileFast(ctx context.Context, file, lang string, debug bool) (*strin
 					break retry
 				}
 				// Chunks are already 16kHz mono: no redundant re-encode.
-				res, err = transcribe.TranscribeWAV(ctx, path, lang)
+				res, err = transcribeChunk(ctx, path, lang)
 				<-uploadSem
 				if err == nil {
 					break
