@@ -2,12 +2,35 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/ogpourya/vox/transcribe"
 )
+
+func TestValidRate(t *testing.T) {
+	cases := []struct {
+		rate float64
+		want bool
+	}{
+		{0.25, true},
+		{1.0, true},
+		{4.0, true},
+		{0.24, false},
+		{4.01, false},
+		{0, false},
+		{math.NaN(), false},
+		{math.Inf(1), false},
+		{math.Inf(-1), false},
+	}
+	for _, c := range cases {
+		if got := validRate(c.rate); got != c.want {
+			t.Errorf("validRate(%v) = %v, want %v", c.rate, got, c.want)
+		}
+	}
+}
 
 func TestLangFromVoice(t *testing.T) {
 	cases := []struct{ voice, want string }{

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -327,12 +328,16 @@ func isSTTInput(args []string) bool {
 	return false
 }
 
+func validRate(rate float64) bool {
+	return !math.IsNaN(rate) && rate >= 0.25 && rate <= 4.0
+}
+
 func runTTS(ctx context.Context, text, voice, lang, out string, rate float64, save, debug bool) {
 	if strings.TrimSpace(text) == "" {
 		fmt.Fprintln(os.Stderr, "Error: no text supplied.")
 		os.Exit(1)
 	}
-	if rate < 0.25 || rate > 4.0 {
+	if !validRate(rate) {
 		fmt.Fprintln(os.Stderr, "Error: rate must be between 0.25 and 4.0.")
 		os.Exit(1)
 	}
