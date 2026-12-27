@@ -70,8 +70,10 @@ func splitChunks(ctx context.Context, file, dir string) ([]audioChunk, error) {
 	}
 
 	var chunks []audioChunk
-	var buf []byte
 	readBuf := make([]byte, 32*1024)
+	// One reusable buffer: compacting the overlap after each chunk avoids
+	// reallocating a ~0.5MB slice per emitted chunk.
+	buf := make([]byte, 0, chunkBytes+tailSlackBytes+len(readBuf))
 	chunkStart := 0 // byte offset of buf[0] in the decoded stream
 	total := 0
 	lastEnd := 0
@@ -105,7 +107,9 @@ func splitChunks(ctx context.Context, file, dir string) ([]audioChunk, error) {
 				}
 				lastEnd = chunkStart + chunkBytes
 				drop := quietestStart(buf, strideBytes)
-				buf = buf[drop:]
+				remaining := len(buf) - drop
+				copy(buf, buf[drop:])
+				buf = buf[:remaining]
 				chunkStart += drop
 			}
 		}
