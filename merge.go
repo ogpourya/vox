@@ -296,6 +296,11 @@ func timeOverlap(a, b wordOcc) (float64, bool) {
 	if a.norm == b.norm || isFragment(a.norm, b.norm) {
 		return ratio, true
 	}
+	// A clearly shorter prefix/suffix in the same slot is a clipped word
+	// fragment even when it covers little of a long word's spelling.
+	if ratio >= 0.8 && minDur <= 0.5*maxDur && isFragmentLoose(a.norm, b.norm) {
+		return ratio * (minDur / maxDur), true
+	}
 	// Nearly identical spellings in the same time slot are the same spoken
 	// word misheard two ways ("pauses" / "causes"). Unrelated words are
 	// never merged: timestamp drift makes neighbours overlap, and merging
@@ -353,10 +358,10 @@ func levenshtein(a, b []rune) int {
 // than current: a complete word always beats a clipped fragment, otherwise
 // the copy farther from its chunk edge wins.
 func betterWord(candidate, current wordOcc) bool {
-	if isClippedOf(candidate.norm, current.norm) {
+	if isClippedOfAny(candidate.norm, current.norm) {
 		return false
 	}
-	if isClippedOf(current.norm, candidate.norm) {
+	if isClippedOfAny(current.norm, candidate.norm) {
 		return true
 	}
 	return candidate.edge > current.edge
@@ -373,7 +378,12 @@ func looseMatch(a, b wordOcc) bool {
 	if gap > 0.6 || centerDist > 1.0 {
 		return false
 	}
-	return a.norm == b.norm || isFragment(a.norm, b.norm)
+	if a.norm == b.norm || isFragment(a.norm, b.norm) {
+		return true
+	}
+	minDur := math.Min(a.end-a.start, b.end-b.start)
+	maxDur := math.Max(a.end-a.start, b.end-b.start)
+	return minDur <= 0.5*maxDur && isFragmentLoose(a.norm, b.norm)
 }
 
 // normWord lowercases and strips non-alphanumerics for comparison.
@@ -393,14 +403,24 @@ func isFragment(a, b string) bool {
 	return isClippedOf(a, b) || isClippedOf(b, a)
 }
 
-// isClippedOf reports whether short is a proper prefix/suffix fragment of
-// full.
+func isFragmentLoose(a, b string) bool {
+	return isClippedOfAny(a, b) || isClippedOfAny(b, a)
+}
+
+// isClippedOf reports whether short is a substantial prefix/suffix fragment
+// of full.
 func isClippedOf(short, full string) bool {
+	if !isClippedOfAny(short, full) {
+		return false
+	}
+	return float64(len(short))/float64(len(full)) >= 0.25 || len(short) >= 3
+}
+
+// isClippedOfAny reports whether short is any proper prefix/suffix fragment
+// (at least 2 bytes) of full.
+func isClippedOfAny(short, full string) bool {
 	if len(short) >= len(full) || len(short) < 2 {
 		return false
 	}
-	if !strings.HasPrefix(full, short) && !strings.HasSuffix(full, short) {
-		return false
-	}
-	return float64(len(short))/float64(len(full)) >= 0.3 || len(short) >= 3
+	return strings.HasPrefix(full, short) || strings.HasSuffix(full, short)
 }

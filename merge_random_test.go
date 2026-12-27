@@ -30,7 +30,8 @@ func TestMergeTranscriptsRandomizedOverlap(t *testing.T) {
 				gap := 0.03 + rng.Float64()*0.12
 				tm += gap
 				var b strings.Builder
-				for j := 0; j < 6; j++ {
+				wordLen := 4 + rng.Intn(11)
+				for j := 0; j < wordLen; j++ {
 					b.WriteByte(letters[rng.Intn(len(letters))])
 				}
 				trueWords = append(trueWords, tword{b.String(), tm, tm + d})
@@ -69,8 +70,9 @@ func TestMergeTranscriptsRandomizedOverlap(t *testing.T) {
 					frac := (hi - lo) / (tw.end - tw.start)
 					if frac < 0.85 {
 						k := int(math.Ceil(frac * float64(len(text))))
-						if k < 1 {
-							k = 1
+						if k < 2 {
+							// Too little of the word was heard to recognize a stub.
+							continue
 						}
 						if hi >= c.end {
 							text = text[:k]
