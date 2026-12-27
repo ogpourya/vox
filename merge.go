@@ -188,7 +188,7 @@ func timeOverlap(a, b wordOcc) (float64, bool) {
 	// them would swallow real words.
 	if similarWords(a.norm, b.norm) {
 		centerDist := math.Abs((a.start+a.end)/2 - (b.start+b.end)/2)
-		if ratio >= 0.6 && overlap >= 0.2 && minDur/maxDur >= 0.5 && centerDist <= 0.2 {
+		if ratio >= 0.6 && overlap >= 0.2 && minDur/maxDur >= 0.5 && centerDist <= 0.1 {
 			return ratio * (minDur / maxDur) * (1 - centerDist), true
 		}
 	}
