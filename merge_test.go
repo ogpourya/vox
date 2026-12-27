@@ -247,6 +247,22 @@ func TestSimilarWords(t *testing.T) {
 	}
 }
 
+func TestMergeTranscriptsKeepsOrderWithDriftedEarlyCopy(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 12.649, end: 17.2}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "first", Start: 12.676, End: 12.95},
+			{Text: "second", Start: 13.024, End: 13.466},
+		}},
+		{Words: []transcribe.Word{
+			{Text: "second", Start: 0.0, End: 0.421}, // abs 12.649, drifted early and clipped
+		}},
+	}
+	if got := mergeTranscripts(chunks, results); got != "first second" {
+		t.Errorf("mergeTranscripts = %q, want %q", got, "first second")
+	}
+}
+
 func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
 	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
 	results := []*transcribe.Result{

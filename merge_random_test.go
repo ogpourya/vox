@@ -36,11 +36,23 @@ func TestMergeTranscriptsRandomizedOverlap(t *testing.T) {
 			tm += d
 		}
 		dur := tm + 0.2
+		// Simulate 15s chunks with 2-2.5s overlap (quiet-frame snapping can
+		// shorten the stride) and one or more seams.
+		var starts []float64
+		for st := 0.0; st < dur; {
+			starts = append(starts, st)
+			st += 12.5 + rng.Float64()*0.5
+			if dur-st <= 2.5 {
+				break
+			}
+		}
 		var chunks []audioChunk
-		if dur <= 15 {
-			chunks = []audioChunk{{start: 0, end: dur}}
-		} else {
-			chunks = []audioChunk{{start: 0, end: 15}, {start: 13, end: dur}}
+		for i, st := range starts {
+			end := math.Min(st+15, dur)
+			if i == len(starts)-1 {
+				end = dur // final chunk absorbs up to 0.5s slack
+			}
+			chunks = append(chunks, audioChunk{start: st, end: end})
 		}
 		var results []*transcribe.Result
 		for _, c := range chunks {
@@ -73,6 +85,9 @@ func TestMergeTranscriptsRandomizedOverlap(t *testing.T) {
 				if rs < c.start {
 					rs = c.start
 				}
+				if rs > c.end {
+					rs = c.end
+				}
 				if re > c.end {
 					re = c.end
 				}
@@ -90,6 +105,10 @@ func TestMergeTranscriptsRandomizedOverlap(t *testing.T) {
 			parts[i] = tw.text
 		}
 		if want := strings.Join(parts, " "); got != want {
+			t.Logf("chunks: %+v", chunks)
+			for i, r := range results {
+				t.Logf("res %d: %+v", i, r.Words)
+			}
 			t.Fatalf("trial %d dur %.2f\n got: %q\nwant: %q", trial, dur, got, want)
 		}
 	}

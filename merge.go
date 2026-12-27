@@ -143,6 +143,12 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 		out = append(out, gi)
 	}
 
+	// Order by the midpoint of all copies seen for a word: individual chunk
+	// timestamps drift by a few tenths of a second, and a single copy (even
+	// the least clipped one) can sort before the previous word across a seam.
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].start+out[i].end < out[j].start+out[j].end
+	})
 	texts := make([]string, len(out))
 	for i, g := range out {
 		texts[i] = g.best.text
