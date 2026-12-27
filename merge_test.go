@@ -100,6 +100,25 @@ func TestMergeTranscriptsShiftedClippedWord(t *testing.T) {
 	}
 }
 
+func TestMergeTranscriptsKeepsRepeatedWords(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "no", Start: 13.0, End: 13.3},
+			{Text: "no", Start: 13.4, End: 13.7},
+			{Text: "stop", Start: 14.8, End: 15.0},
+		}},
+		{Words: []transcribe.Word{
+			{Text: "no", Start: 0.0, End: 0.3},   // abs 13.0-13.3
+			{Text: "no", Start: 0.4, End: 0.7},   // abs 13.4-13.7
+			{Text: "stop", Start: 1.8, End: 2.0}, // abs 14.8-15.0
+		}},
+	}
+	if got := mergeTranscripts(chunks, results); got != "no no stop" {
+		t.Errorf("mergeTranscripts = %q, want %q", got, "no no stop")
+	}
+}
+
 func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
 	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
 	results := []*transcribe.Result{

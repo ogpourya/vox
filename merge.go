@@ -12,6 +12,7 @@ import (
 // wordOcc is a recognized word placed on the full audio timeline.
 type wordOcc struct {
 	text  string
+	norm  string
 	start float64
 	end   float64
 	edge  float64 // distance from the nearest edge of the chunk it came from
@@ -23,11 +24,14 @@ type wordGroup struct {
 	best  wordOcc
 	start float64
 	end   float64
+	multi bool // heard by more than one chunk
 }
 
 // mergeTranscripts stitches per-chunk transcripts of overlapping chunks.
-// Words heard by two chunks are grouped and emitted once, preferring the copy
-// farthest from its chunk edge (the unclipped word).
+// Words heard by two chunks at the same time are grouped first; leftover
+// single-chunk words are then matched across chunks by text and nearby time
+// (timestamps drift near chunk edges). Each keeps the copy farthest from its
+// chunk edge, i.e. the unclipped word.
 func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string {
 	var occs []wordOcc
 	for i, res := range results {
@@ -40,12 +44,12 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 			if text == "" {
 				continue
 			}
-			edge := math.Min(w.Start, (c.end-c.start)-w.End)
 			occs = append(occs, wordOcc{
 				text:  text,
+				norm:  normWord(text),
 				start: c.start + w.Start,
 				end:   c.start + w.End,
-				edge:  edge,
+				edge:  math.Min(w.Start, (c.end-c.start)-w.End),
 				chunk: i,
 			})
 		}
@@ -54,6 +58,7 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 				// No timings: keep the text as an ungrouped entry.
 				occs = append(occs, wordOcc{
 					text:  text,
+					norm:  normWord(text),
 					start: c.start,
 					end:   c.start,
 					edge:  math.Inf(1),
@@ -67,6 +72,7 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 	}
 	sort.SliceStable(occs, func(i, j int) bool { return occs[i].start < occs[j].start })
 
+	// Pass 1: group occurrences that overlap in time.
 	var groups []*wordGroup
 	var active []*wordGroup
 	for _, o := range occs {
@@ -79,14 +85,10 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 		active = kept
 
 		var match *wordGroup
-		bestPriority, bestQuality := 0, 0.0
+		bestQuality := -1.0
 		for _, g := range active {
-			ok, priority, quality := matchScore(g.best, o)
-			if !ok {
-				continue
-			}
-			if priority > bestPriority || (priority == bestPriority && quality > bestQuality) {
-				match, bestPriority, bestQuality = g, priority, quality
+			if q, ok := timeOverlap(g.best, o); ok && q > bestQuality {
+				match, bestQuality = g, q
 			}
 		}
 		if match != nil {
@@ -95,6 +97,7 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 			}
 			match.start = math.Min(match.start, o.start)
 			match.end = math.Max(match.end, o.end)
+			match.multi = true
 			continue
 		}
 		g := &wordGroup{best: o, start: o.start, end: o.end}
@@ -102,48 +105,83 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 		active = append(active, g)
 	}
 
+	// Pass 2: pair leftover single-chunk groups that are the same word seen
+	// slightly shifted by the neighbouring chunk.
 	sort.SliceStable(groups, func(i, j int) bool { return groups[i].start < groups[j].start })
-	texts := make([]string, len(groups))
-	for i, g := range groups {
+	used := make([]bool, len(groups))
+	var out []*wordGroup
+	for i := 0; i < len(groups); i++ {
+		if used[i] {
+			continue
+		}
+		gi := groups[i]
+		if !gi.multi {
+			for j := i + 1; j < len(groups); j++ {
+				if used[j] {
+					continue
+				}
+				gj := groups[j]
+				if gj.start-gi.end > 1.0 {
+					break
+				}
+				if gj.multi || gj.best.chunk == gi.best.chunk {
+					continue
+				}
+				if looseMatch(gi.best, gj.best) {
+					if gj.best.edge > gi.best.edge {
+						gi.best = gj.best
+					}
+					gi.start = math.Min(gi.start, gj.start)
+					gi.end = math.Max(gi.end, gj.end)
+					gi.multi = true
+					used[j] = true
+					break
+				}
+			}
+		}
+		out = append(out, gi)
+	}
+
+	texts := make([]string, len(out))
+	for i, g := range out {
 		texts[i] = g.best.text
 	}
 	return strings.Join(texts, " ")
 }
 
-// matchScore reports whether two occurrences from different chunks are the
-// same spoken word. Priority 3 is a time-overlap match (also collapses
-// conflicting spellings heard at the same moment), 2 is an equal-text match
-// near a chunk boundary, 1 is a clipped-word fragment match.
-func matchScore(a, b wordOcc) (bool, int, float64) {
+// timeOverlap reports the overlap ratio when two occurrences from different
+// chunks cover the same time slot; conflicting spellings at the same moment
+// also collapse here.
+func timeOverlap(a, b wordOcc) (float64, bool) {
 	if a.chunk == b.chunk {
-		return false, 0, 0
+		return 0, false
 	}
-	na, nb := normWord(a.text), normWord(b.text)
-	if na == "" || nb == "" {
-		return false, 0, 0
-	}
-	overlap := math.Min(a.end, b.end) - math.Max(a.start, b.start)
 	minDur := math.Min(a.end-a.start, b.end-b.start)
 	if minDur <= 0.01 {
-		if math.Abs(a.start-b.start) <= 0.05 && na == nb {
-			return true, 3, 1
+		if math.Abs(a.start-b.start) <= 0.05 && a.norm == b.norm {
+			return 1, true
 		}
-	} else if overlap > 0 && overlap/minDur >= 0.5 {
-		return true, 3, overlap / minDur
+		return 0, false
 	}
+	overlap := math.Min(a.end, b.end) - math.Max(a.start, b.start)
+	if overlap > 0 && overlap/minDur >= 0.5 {
+		return overlap / minDur, true
+	}
+	return 0, false
+}
 
-	centerDist := math.Abs((a.start+a.end)/2 - (b.start+b.end)/2)
+// looseMatch reports whether two occurrences are the same word despite
+// timestamp drift near a chunk boundary.
+func looseMatch(a, b wordOcc) bool {
+	if a.chunk == b.chunk || a.norm == "" || b.norm == "" {
+		return false
+	}
 	gap := math.Max(0, math.Max(a.start, b.start)-math.Min(a.end, b.end))
+	centerDist := math.Abs((a.start+a.end)/2 - (b.start+b.end)/2)
 	if gap > 0.6 || centerDist > 1.0 {
-		return false, 0, 0
+		return false
 	}
-	if na == nb {
-		return true, 2, -centerDist
-	}
-	if isFragment(na, nb) {
-		return true, 1, -centerDist
-	}
-	return false, 0, 0
+	return a.norm == b.norm || isFragment(a.norm, b.norm)
 }
 
 // normWord lowercases and strips non-alphanumerics for comparison.
