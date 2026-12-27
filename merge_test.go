@@ -303,6 +303,23 @@ func TestMergeTranscriptsJoinWithoutSpaces(t *testing.T) {
 	}
 }
 
+func TestMergeTranscriptsCJKRepeatedChars(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "天", Start: 13.0, End: 13.3},
+			{Text: "天", Start: 13.4, End: 13.7},
+		}},
+		{Words: []transcribe.Word{
+			{Text: "天", Start: 0.0, End: 0.3},
+			{Text: "天", Start: 0.4, End: 0.7},
+		}},
+	}
+	if got := mergeTranscriptsJoin(chunks, results, transcriptSeparator("zh")); got != "天天" {
+		t.Errorf("mergeTranscriptsJoin = %q, want %q", got, "天天")
+	}
+}
+
 func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
 	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
 	results := []*transcribe.Result{

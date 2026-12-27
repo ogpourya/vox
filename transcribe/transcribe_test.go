@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -311,6 +312,33 @@ func TestMalformedOKResponseIsRetryable(t *testing.T) {
 	}
 	if !IsRetryable(err) {
 		t.Errorf("malformed 200 response must be retryable, got %v", err)
+	}
+}
+
+func TestTranscribeWAVParsesRetryInfo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprintln(w, `{"error":{"code":429,"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"5s"}]}}`)
+	}))
+	defer srv.Close()
+	old := apiURLFormat
+	apiURLFormat = srv.URL + "?key=%s"
+	defer func() { apiURLFormat = old }()
+
+	wav := filepath.Join(t.TempDir(), "chunk.wav")
+	if err := os.WriteFile(wav, []byte{1, 2, 3}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := TranscribeWAV(context.Background(), wav, "en-US")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("err = %v, want *APIError", err)
+	}
+	if apiErr.StatusCode != http.StatusTooManyRequests || apiErr.RetryAfter != 5*time.Second {
+		t.Errorf("APIError = %+v, want 429 with RetryAfter 5s", apiErr)
+	}
+	if !IsRetryable(err) {
+		t.Error("429 must be retryable")
 	}
 }
 
