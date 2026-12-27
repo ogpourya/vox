@@ -119,6 +119,38 @@ func TestMergeTranscriptsKeepsRepeatedWords(t *testing.T) {
 	}
 }
 
+func TestMergeTranscriptsAccountsForLeadingPad(t *testing.T) {
+	chunks := []audioChunk{{start: 0, end: 15, pad: chunkPadSeconds}, {start: 13, end: 28, pad: chunkPadSeconds}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{
+			{Text: "hello", Start: 13.0 + chunkPadSeconds, End: 13.4 + chunkPadSeconds}, // abs 13.0-13.4
+			{Text: "world", Start: 13.6 + chunkPadSeconds, End: 14.0 + chunkPadSeconds}, // abs 13.6-14.0
+		}},
+		{Words: []transcribe.Word{
+			{Text: "hello", Start: 0.1 + chunkPadSeconds, End: 0.5 + chunkPadSeconds}, // abs 13.1-13.5
+			{Text: "next", Start: 1.0 + chunkPadSeconds, End: 1.4 + chunkPadSeconds},  // abs 14.0-14.4
+		}},
+	}
+	got := mergeTranscripts(chunks, results)
+	if got != "hello world next" {
+		t.Errorf("mergeTranscripts = %q, want %q", got, "hello world next")
+	}
+}
+
+func TestMergeTranscriptsKeepsEdgeWordWhenOtherChunkSilent(t *testing.T) {
+	// A word near one chunk's edge is still kept when the other chunk is not
+	// more interior at that time (single-chunk short tail).
+	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 16}}
+	results := []*transcribe.Result{
+		{Words: []transcribe.Word{{Text: "ending", Start: 14.5, End: 14.9}}},
+		{Words: []transcribe.Word{{Text: "tail", Start: 1.0, End: 1.5}}}, // abs 14.0-14.5
+	}
+	got := mergeTranscripts(chunks, results)
+	if got != "ending tail" && got != "tail ending" {
+		t.Errorf("mergeTranscripts = %q, want both words", got)
+	}
+}
+
 func TestMergeTranscriptsSkipsMissingChunks(t *testing.T) {
 	chunks := []audioChunk{{start: 0, end: 15}, {start: 13, end: 28}, {start: 26, end: 32}}
 	results := []*transcribe.Result{

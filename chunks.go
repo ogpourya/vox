@@ -1,24 +1,33 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
-	"math"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
-	"strconv"
 	"strings"
-	"sync"
 )
 
 const (
 	chunkDuration = 15.0
 	chunkOverlap  = 2.0
-	// splitWorkers caps concurrent ffmpeg chunk extractions per file.
-	splitWorkers = 4
+)
+
+const (
+	audioSampleRate  = 16000
+	bytesPerSecond   = audioSampleRate * 2 // s16le mono
+	chunkBytes       = int(chunkDuration) * bytesPerSecond
+	strideBytes      = int(chunkDuration-chunkOverlap) * bytesPerSecond
+	snapWindowBytes  = bytesPerSecond / 2  // 0.5s lookback for a quiet cut point
+	energyFrameBytes = bytesPerSecond / 50 // 20ms energy frames
+	// chunkPadSeconds of leading silence stops STT garbling the clipped word
+	// a chunk starts on; word timestamps come back relative to the padded file.
+	chunkPadSeconds = 0.1
+	chunkPadBytes   = int(chunkPadSeconds * bytesPerSecond)
 )
 
 // chunkSpan is a time range of the input audio, in seconds.
@@ -29,134 +38,170 @@ type audioChunk struct {
 	path  string
 	start float64
 	end   float64
+	pad   float64 // leading silence prepended to the chunk file, seconds
 }
 
-// planChunks covers the audio with 15s windows striding 13s, so adjacent
-// chunks overlap by 2s and every word fits whole in at least one chunk.
-func planChunks(duration float64) []chunkSpan {
-	if duration <= 0 {
-		return nil
-	}
-	stride := chunkDuration - chunkOverlap
-	var spans []chunkSpan
-	for i := 0; ; i++ {
-		start := float64(i) * stride
-		if start >= duration {
-			break
-		}
-		end := math.Min(start+chunkDuration, duration)
-		spans = append(spans, chunkSpan{start, end})
-		if end >= duration {
-			break
-		}
-	}
-	return spans
-}
-
-var durationRE = regexp.MustCompile(`Duration:\s*(\d+):(\d+):([0-9.]+)`)
-
-// probeDuration reads the container duration from ffmpeg's input banner.
-func probeDuration(ctx context.Context, file string) (float64, error) {
-	out, _ := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-i", file).CombinedOutput()
-	m := durationRE.FindStringSubmatch(string(out))
-	if m == nil {
-		return 0, fmt.Errorf("ffmpeg did not report a duration")
-	}
-	h, _ := strconv.ParseFloat(m[1], 64)
-	min, _ := strconv.ParseFloat(m[2], 64)
-	sec, _ := strconv.ParseFloat(m[3], 64)
-	dur := h*3600 + min*60 + sec
-	if dur <= 0 {
-		return 0, fmt.Errorf("invalid audio duration %v", dur)
-	}
-	return dur, nil
-}
-
-// splitChunks splits file into overlapping 16kHz mono s16le WAV chunks and
-// returns them in order with their source time ranges.
+// splitChunks decodes file once to 16kHz mono s16le and writes overlapping
+// 15s WAV chunks (13s stride), returning them in order with source ranges.
 func splitChunks(ctx context.Context, file, dir string) ([]audioChunk, error) {
-	dur, err := probeDuration(ctx, file)
-	if err != nil {
-		return splitChunksSegment(ctx, file, dir)
-	}
-	spans := planChunks(dur)
-	if len(spans) == 0 {
-		return nil, fmt.Errorf("no audio chunks created")
-	}
-	chunks := make([]audioChunk, len(spans))
-	sem := make(chan struct{}, splitWorkers)
-	var wg sync.WaitGroup
-	var errOnce sync.Once
-	var firstErr error
-	for i, sp := range spans {
-		wg.Add(1)
-		go func(i int, sp chunkSpan) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				errOnce.Do(func() { firstErr = fmt.Errorf("ffmpeg splitting failed: %w", ctx.Err()) })
-				return
-			}
-			out := filepath.Join(dir, fmt.Sprintf("chunk_%05d.wav", i))
-			cmd := exec.CommandContext(ctx, "ffmpeg",
-				"-v", "error", "-y",
-				"-ss", strconv.FormatFloat(sp.start, 'f', 3, 64),
-				"-i", file,
-				"-t", strconv.FormatFloat(sp.end-sp.start, 'f', 3, 64),
-				"-c:a", "pcm_s16le",
-				"-ar", "16000",
-				"-ac", "1",
-				out,
-			)
-			if output, err := cmd.CombinedOutput(); err != nil {
-				errOnce.Do(func() { firstErr = fmt.Errorf("ffmpeg splitting failed: %s", string(output)) })
-				return
-			}
-			chunks[i] = audioChunk{path: out, start: sp.start, end: sp.end}
-		}(i, sp)
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
-	}
-	return chunks, nil
-}
-
-// splitChunksSegment is the fallback for inputs without a known container
-// duration: stream-split at 15s with no overlap, approximating chunk starts.
-func splitChunksSegment(ctx context.Context, file, dir string) ([]audioChunk, error) {
 	cmd := exec.CommandContext(ctx, "ffmpeg",
 		"-v", "error",
 		"-i", file,
-		"-f", "segment",
-		"-segment_time", fmt.Sprintf("%f", chunkDuration),
+		"-vn",
+		"-f", "s16le",
 		"-c:a", "pcm_s16le",
-		"-ar", "16000",
+		"-ar", fmt.Sprint(audioSampleRate),
 		"-ac", "1",
-		filepath.Join(dir, "chunk_%05d.wav"),
+		"-",
 	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("ffmpeg splitting failed: %s", string(output))
-	}
-	entries, err := os.ReadDir(dir)
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("failed to list chunks: %w", err)
+		return nil, fmt.Errorf("ffmpeg pipe error: %w", err)
 	}
-	var paths []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".wav") {
-			paths = append(paths, filepath.Join(dir, e.Name()))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("ffmpeg start failed: %w", err)
+	}
+
+	var chunks []audioChunk
+	var buf []byte
+	readBuf := make([]byte, 32*1024)
+	chunkStart := 0 // byte offset of buf[0] in the decoded stream
+	total := 0
+	lastEnd := 0
+	nextIdx := 0
+	emit := func(pcm []byte) error {
+		path := filepath.Join(dir, fmt.Sprintf("chunk_%05d.wav", nextIdx))
+		nextIdx++
+		start := float64(chunkStart) / bytesPerSecond
+		end := float64(chunkStart+len(pcm)) / bytesPerSecond
+		if err := writeWAV(path, chunkPadBytes, pcm); err != nil {
+			return err
+		}
+		chunks = append(chunks, audioChunk{path: path, start: start, end: end, pad: chunkPadSeconds})
+		return nil
+	}
+
+	var readErr error
+	for {
+		n, rerr := io.ReadFull(stdout, readBuf)
+		if n%2 != 0 {
+			n--
+		}
+		if n > 0 {
+			buf = append(buf, readBuf[:n]...)
+			total += n
+			for len(buf) >= chunkBytes {
+				if err := emit(buf[:chunkBytes]); err != nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					return nil, err
+				}
+				lastEnd = chunkStart + chunkBytes
+				drop := quietestStart(buf, strideBytes)
+				buf = buf[drop:]
+				chunkStart += drop
+			}
+		}
+		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+			break
+		}
+		if rerr != nil {
+			readErr = rerr
+			_ = cmd.Process.Kill()
+			break
 		}
 	}
-	sort.Strings(paths)
-	if len(paths) == 0 {
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, fmt.Errorf("failed to read ffmpeg output: %w", readErr)
+	}
+	if waitErr != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return nil, fmt.Errorf("ffmpeg decoding failed: %s", msg)
+	}
+	if total > lastEnd {
+		if err := emit(buf); err != nil {
+			return nil, err
+		}
+	}
+	if len(chunks) == 0 {
 		return nil, fmt.Errorf("no audio chunks created")
 	}
-	chunks := make([]audioChunk, len(paths))
-	for i, p := range paths {
-		chunks[i] = audioChunk{path: p, start: float64(i) * chunkDuration, end: float64(i+1) * chunkDuration}
-	}
 	return chunks, nil
+}
+
+// quietestStart finds the lowest-energy 20ms frame up to snapWindowBytes
+// before the planned chunk start, so chunks tend to begin between words
+// instead of inside them. It returns planned when the window has no clear
+// quiet dip (e.g. constant tone), keeping chunk timing stable.
+func quietestStart(buf []byte, planned int) int {
+	windowStart := planned - snapWindowBytes
+	if windowStart < 0 {
+		windowStart = 0
+	}
+	var total, best int64
+	best = -1
+	bestPos := planned
+	count := 0
+	for pos := windowStart; pos+energyFrameBytes <= planned; pos += energyFrameBytes {
+		var e int64
+		for i := pos; i < pos+energyFrameBytes; i += 2 {
+			s := int64(int16(binary.LittleEndian.Uint16(buf[i : i+2])))
+			e += s * s
+		}
+		total += e
+		count++
+		if best < 0 || e < best {
+			best = e
+			bestPos = pos
+		}
+	}
+	if count == 0 || total == 0 || best*int64(count)*2 >= total {
+		return planned
+	}
+	return bestPos
+}
+
+// writeWAV writes padBytes of silence followed by PCM s16le mono 16kHz
+// samples as a standard 44-byte WAV.
+func writeWAV(path string, padBytes int, pcm []byte) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	dataSize := padBytes + len(pcm)
+	var hdr [44]byte
+	copy(hdr[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(hdr[4:8], uint32(36+dataSize))
+	copy(hdr[8:12], "WAVE")
+	copy(hdr[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(hdr[16:20], 16)
+	binary.LittleEndian.PutUint16(hdr[20:22], 1)
+	binary.LittleEndian.PutUint16(hdr[22:24], 1)
+	binary.LittleEndian.PutUint32(hdr[24:28], audioSampleRate)
+	binary.LittleEndian.PutUint32(hdr[28:32], bytesPerSecond)
+	binary.LittleEndian.PutUint16(hdr[32:34], 2)
+	binary.LittleEndian.PutUint16(hdr[34:36], 16)
+	copy(hdr[36:40], "data")
+	binary.LittleEndian.PutUint32(hdr[40:44], uint32(dataSize))
+	if _, err := f.Write(hdr[:]); err != nil {
+		f.Close()
+		return err
+	}
+	if padBytes > 0 {
+		if _, err := f.Write(make([]byte, padBytes)); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if _, err := f.Write(pcm); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }

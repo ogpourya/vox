@@ -44,12 +44,13 @@ func mergeTranscripts(chunks []audioChunk, results []*transcribe.Result) string 
 			if text == "" {
 				continue
 			}
+			ws, we := w.Start-c.pad, w.End-c.pad
 			occs = append(occs, wordOcc{
 				text:  text,
 				norm:  normWord(text),
-				start: c.start + w.Start,
-				end:   c.start + w.End,
-				edge:  math.Min(w.Start, (c.end-c.start)-w.End),
+				start: c.start + ws,
+				end:   c.start + we,
+				edge:  math.Min(ws, (c.end-c.start)-we),
 				chunk: i,
 			})
 		}
