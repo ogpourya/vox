@@ -234,11 +234,14 @@ func TestSimilarWords(t *testing.T) {
 	}{
 		{"pauses", "causes", true},
 		{"hello", "hello", true},
-		{"abc", "abd", true},
+		{"abc", "abd", false},  // too short: distinct short words must not merge
+		{"car", "cart", false}, // fragments are handled by isFragment, not here
 		{"qlywhm", "sbmxxq", false},
-		{"car", "cart", true}, // edit distance 1, handled by fragment path too
+		{"shimmer", "shimmers", true},
 		{"cat", "dog", false},
 		{"a", "b", false},
+		{"天气", "今天", false}, // rune length 2, not similar
+		{"天", "太", false},   // single rune CJK must never merge as similar
 	}
 	for _, c := range cases {
 		if got := similarWords(c.a, c.b); got != c.want {

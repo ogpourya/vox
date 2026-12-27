@@ -214,23 +214,26 @@ func timeOverlap(a, b wordOcc) (float64, bool) {
 }
 
 // similarWords reports whether two normalized words are likely the same
-// spoken word with a small recognition/spelling difference.
+// spoken word with a small recognition/spelling difference. Comparison is
+// rune-based and requires at least 4 runes, so short distinct words and
+// single-character CJK words are never collapsed here.
 func similarWords(a, b string) bool {
 	if a == b {
 		return true
 	}
-	la, lb := len(a), len(b)
-	if la < 3 || lb < 3 {
+	ra, rb := []rune(a), []rune(b)
+	la, lb := len(ra), len(rb)
+	if la < 4 || lb < 4 {
 		return false
 	}
 	if la-lb > 1 || lb-la > 1 {
 		return false
 	}
 	maxLen := max(la, lb)
-	return levenshtein(a, b) <= max(1, maxLen/4)
+	return levenshtein(ra, rb) <= max(1, maxLen/4)
 }
 
-func levenshtein(a, b string) int {
+func levenshtein(a, b []rune) int {
 	prev := make([]int, len(b)+1)
 	cur := make([]int, len(b)+1)
 	for j := 0; j <= len(b); j++ {
