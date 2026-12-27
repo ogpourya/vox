@@ -44,6 +44,62 @@ func TestSynthesizeRetries429(t *testing.T) {
 	}
 }
 
+func TestSynthesizeRetriesNetworkError(t *testing.T) {
+	const audio = "fake-mp3-bytes"
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("test server does not support hijacking")
+				return
+			}
+			conn, _, _ := hj.Hijack()
+			conn.Close()
+			return
+		}
+		io.Copy(io.Discard, r.Body)
+		fmt.Fprintf(w, `{"audioContent":%q}`, base64.StdEncoding.EncodeToString([]byte(audio)))
+	}))
+	defer srv.Close()
+
+	old := apiURLFormat
+	apiURLFormat = srv.URL + "/synthesize?key=%s"
+	defer func() { apiURLFormat = old }()
+
+	got, err := Synthesize(context.Background(), "hi", "voice", "en-US", 1.0)
+	if err != nil {
+		t.Fatalf("Synthesize = %v", err)
+	}
+	if string(got) != audio {
+		t.Errorf("Synthesize = %q, want %q", got, audio)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("server saw %d requests, want 2", calls.Load())
+	}
+}
+
+func TestSynthesizeCanceledContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(5 * time.Second)
+	}))
+	defer srv.Close()
+
+	old := apiURLFormat
+	apiURLFormat = srv.URL + "/synthesize?key=%s"
+	defer func() { apiURLFormat = old }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	if _, err := Synthesize(ctx, "hi", "voice", "en-US", 1.0); err == nil {
+		t.Fatal("canceled context must fail")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("canceled context took %v, want immediate fail", elapsed)
+	}
+}
+
 func TestRetryWait(t *testing.T) {
 	// Fallback 429 (server gave no delay): exponential bases 5s, 10s,
 	// 20s, 40s with jitter added on top. Minimum span (jitter=0) is
