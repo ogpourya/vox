@@ -149,6 +149,26 @@ func TestSplitChunksShortAudioSingleChunk(t *testing.T) {
 	}
 }
 
+func TestSplitChunksManyChunksKeepOrder(t *testing.T) {
+	file := makeTestAudio(t, t.TempDir(), 60)
+	chunks, err := splitChunks(context.Background(), file, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := planChunks(60)
+	if len(chunks) != len(want) {
+		t.Fatalf("got %d chunks, want %d", len(chunks), len(want))
+	}
+	for i := range want {
+		if math.Abs(chunks[i].start-want[i].start) > 1e-9 || math.Abs(chunks[i].end-want[i].end) > 1e-9 {
+			t.Errorf("chunk %d span = %v-%v, want %v-%v", i, chunks[i].start, chunks[i].end, want[i].start, want[i].end)
+		}
+		if got := probeChunkDuration(t, chunks[i].path); math.Abs(got-(want[i].end-want[i].start)) > 0.05 {
+			t.Errorf("chunk %d duration = %.3f, want %.3f", i, got, want[i].end-want[i].start)
+		}
+	}
+}
+
 func TestSplitChunksInvalidFileFails(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad.wav")

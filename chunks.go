@@ -11,11 +11,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
 	chunkDuration = 15.0
 	chunkOverlap  = 2.0
+	// splitWorkers caps concurrent ffmpeg chunk extractions per file.
+	splitWorkers = 4
 )
 
 // chunkSpan is a time range of the input audio, in seconds.
@@ -76,26 +79,47 @@ func splitChunks(ctx context.Context, file, dir string) ([]audioChunk, error) {
 	if err != nil {
 		return splitChunksSegment(ctx, file, dir)
 	}
-	var chunks []audioChunk
-	for i, sp := range planChunks(dur) {
-		out := filepath.Join(dir, fmt.Sprintf("chunk_%05d.wav", i))
-		cmd := exec.CommandContext(ctx, "ffmpeg",
-			"-v", "error", "-y",
-			"-ss", strconv.FormatFloat(sp.start, 'f', 3, 64),
-			"-i", file,
-			"-t", strconv.FormatFloat(sp.end-sp.start, 'f', 3, 64),
-			"-c:a", "pcm_s16le",
-			"-ar", "16000",
-			"-ac", "1",
-			out,
-		)
-		if output, err := cmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("ffmpeg splitting failed: %s", string(output))
-		}
-		chunks = append(chunks, audioChunk{path: out, start: sp.start, end: sp.end})
-	}
-	if len(chunks) == 0 {
+	spans := planChunks(dur)
+	if len(spans) == 0 {
 		return nil, fmt.Errorf("no audio chunks created")
+	}
+	chunks := make([]audioChunk, len(spans))
+	sem := make(chan struct{}, splitWorkers)
+	var wg sync.WaitGroup
+	var errOnce sync.Once
+	var firstErr error
+	for i, sp := range spans {
+		wg.Add(1)
+		go func(i int, sp chunkSpan) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				errOnce.Do(func() { firstErr = fmt.Errorf("ffmpeg splitting failed: %w", ctx.Err()) })
+				return
+			}
+			out := filepath.Join(dir, fmt.Sprintf("chunk_%05d.wav", i))
+			cmd := exec.CommandContext(ctx, "ffmpeg",
+				"-v", "error", "-y",
+				"-ss", strconv.FormatFloat(sp.start, 'f', 3, 64),
+				"-i", file,
+				"-t", strconv.FormatFloat(sp.end-sp.start, 'f', 3, 64),
+				"-c:a", "pcm_s16le",
+				"-ar", "16000",
+				"-ac", "1",
+				out,
+			)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				errOnce.Do(func() { firstErr = fmt.Errorf("ffmpeg splitting failed: %s", string(output)) })
+				return
+			}
+			chunks[i] = audioChunk{path: out, start: sp.start, end: sp.end}
+		}(i, sp)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	return chunks, nil
 }
