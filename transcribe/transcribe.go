@@ -30,6 +30,17 @@ const (
 // rather than the config const directly so tests can redirect it.
 var apiURLFormat = config.GoogleSpeechAPIURL
 
+// httpClient is shared across chunk requests so keep-alive connections are
+// reused; the default transport keeps only 2 idle connections per host while
+// vox uploads up to 10 chunks concurrently.
+var httpClient = func() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 32
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 90 * time.Second
+	return &http.Client{Timeout: 60 * time.Second, Transport: tr}
+}()
+
 // Word is one recognized word with its time range inside the audio.
 type Word struct {
 	Text  string
@@ -157,7 +168,6 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*Result, erro
 	}
 
 	url := fmt.Sprintf(apiURLFormat, config.APIKey())
-	client := &http.Client{Timeout: 60 * time.Second}
 
 	var resp *http.Response
 	var lastErr error
@@ -170,7 +180,7 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*Result, erro
 		}
 		req.Header.Set("Content-Type", "application/json")
 
-		resp, lastErr = client.Do(req)
+		resp, lastErr = httpClient.Do(req)
 		if lastErr == nil {
 			break
 		}
@@ -196,7 +206,7 @@ func transcribeWavFile(ctx context.Context, wavPath, lang string) (*Result, erro
 		return nil, &APIError{
 			StatusCode: resp.StatusCode,
 			Body:       string(body),
-			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+			RetryAfter: parseRetryDelay(resp.Header.Get("Retry-After"), body),
 		}
 	}
 
@@ -239,6 +249,30 @@ func parseSeconds(s string) float64 {
 	}
 	if f, err := strconv.ParseFloat(s, 64); err == nil {
 		return f
+	}
+	return 0
+}
+
+// parseRetryDelay extracts the server-requested wait: the Retry-After header
+// if present, else RetryInfo.retryDelay in a Google error body (quota resets).
+func parseRetryDelay(header string, body []byte) time.Duration {
+	if d := parseRetryAfter(header); d > 0 {
+		return d
+	}
+	var parsed struct {
+		Error struct {
+			Details []struct {
+				RetryDelay string `json:"retryDelay"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return 0
+	}
+	for _, d := range parsed.Error.Details {
+		if delay, err := time.ParseDuration(d.RetryDelay); err == nil && delay > 0 {
+			return delay
+		}
 	}
 	return 0
 }

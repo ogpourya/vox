@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -207,6 +209,62 @@ func TestTranscribeWAVNoTrailingSleepAfterLastAttempt(t *testing.T) {
 	// final failed attempt too would push this past 5s.
 	if elapsed := time.Since(start); elapsed > 4500*time.Millisecond {
 		t.Errorf("took %v, want no sleep after the final attempt", elapsed)
+	}
+}
+
+func TestTranscribeWAVReusesConnectionsAcrossConcurrentChunks(t *testing.T) {
+	wav := filepath.Join(t.TempDir(), "chunk.wav")
+	if err := os.WriteFile(wav, []byte{1, 2, 3, 4}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	var newConns atomic.Int32
+	const batch = 6
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, `{"results":[{"alternatives":[{"transcript":"x","words":[{"startTime":"0s","endTime":"0.1s","word":"x"}]}]}]}`)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	old := apiURLFormat
+	apiURLFormat = srv.URL + "?key=%s"
+	defer func() { apiURLFormat = old }()
+
+	runBatch := func() {
+		var wg sync.WaitGroup
+		for i := 0; i < batch; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := TranscribeWAV(context.Background(), wav, "en-US"); err != nil {
+					t.Errorf("TranscribeWAV: %v", err)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	runBatch()
+	first := newConns.Load()
+	runBatch()
+	if second := newConns.Load(); second != first {
+		t.Errorf("second batch opened %d new connections, want pooled reuse", second-first)
+	}
+}
+
+func TestParseRetryDelay(t *testing.T) {
+	body := []byte(`{"error":{"code":429,"message":"Quota exceeded","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"34s"}]}}`)
+	if got := parseRetryDelay("", body); got != 34*time.Second {
+		t.Errorf("parseRetryDelay from body = %v, want 34s", got)
+	}
+	if got := parseRetryDelay("7", body); got != 7*time.Second {
+		t.Errorf("parseRetryDelay header should win = %v, want 7s", got)
+	}
+	if got := parseRetryDelay("", []byte("not json")); got != 0 {
+		t.Errorf("parseRetryDelay garbage = %v, want 0", got)
 	}
 }
 
