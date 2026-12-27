@@ -1,6 +1,7 @@
 package main
 
 import (
+	"container/heap"
 	"math"
 	"sort"
 	"strings"
@@ -17,14 +18,16 @@ type wordOcc struct {
 	end   float64
 	edge  float64 // distance from the nearest edge of the chunk it came from
 	chunk int
+	pos   int // word index inside its chunk's result
 }
 
 // wordGroup is one spoken word, possibly heard by several overlapping chunks.
 type wordGroup struct {
-	best  wordOcc
-	start float64
-	end   float64
-	multi bool // heard by more than one chunk
+	best    wordOcc
+	start   float64
+	end     float64
+	multi   bool // heard by more than one chunk
+	members []wordOcc
 }
 
 // mergeTranscripts stitches space-delimited transcripts of overlapping chunks.
@@ -57,7 +60,7 @@ func mergeTranscriptsJoin(chunks []audioChunk, results []*transcribe.Result, sep
 			continue
 		}
 		c := chunks[i]
-		for _, w := range res.Words {
+		for wi, w := range res.Words {
 			text := strings.TrimSpace(w.Text)
 			if text == "" {
 				continue
@@ -70,6 +73,7 @@ func mergeTranscriptsJoin(chunks []audioChunk, results []*transcribe.Result, sep
 				end:   c.start + we,
 				edge:  math.Min(ws, (c.end-c.start)-we),
 				chunk: i,
+				pos:   wi,
 			})
 		}
 		if len(res.Words) == 0 {
@@ -114,12 +118,13 @@ func mergeTranscriptsJoin(chunks []audioChunk, results []*transcribe.Result, sep
 			if betterWord(o, match.best) {
 				match.best = o
 			}
+			match.members = append(match.members, o)
 			match.start = math.Min(match.start, o.start)
 			match.end = math.Max(match.end, o.end)
 			match.multi = true
 			continue
 		}
-		g := &wordGroup{best: o, start: o.start, end: o.end}
+		g := &wordGroup{best: o, start: o.start, end: o.end, members: []wordOcc{o}}
 		groups = append(groups, g)
 		active = append(active, g)
 	}
@@ -150,6 +155,7 @@ func mergeTranscriptsJoin(chunks []audioChunk, results []*transcribe.Result, sep
 					if betterWord(gj.best, gi.best) {
 						gi.best = gj.best
 					}
+					gi.members = append(gi.members, gj.members...)
 					gi.start = math.Min(gi.start, gj.start)
 					gi.end = math.Max(gi.end, gj.end)
 					gi.multi = true
@@ -161,17 +167,107 @@ func mergeTranscriptsJoin(chunks []audioChunk, results []*transcribe.Result, sep
 		out = append(out, gi)
 	}
 
-	// Order by the midpoint of all copies seen for a word: individual chunk
-	// timestamps drift by a few tenths of a second, and a single copy (even
-	// the least clipped one) can sort before the previous word across a seam.
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].start+out[i].end < out[j].start+out[j].end
-	})
+	out = orderGroups(out)
 	texts := make([]string, len(out))
 	for i, g := range out {
 		texts[i] = g.best.text
 	}
 	return strings.Join(texts, sep)
+}
+
+// orderGroups puts word groups in spoken order. Every chunk is a monotonic
+// word sequence, so ordering constraints within each chunk form a DAG; a
+// topological sort honors them even when chunk timestamps drift. Unconstrained
+// groups are tie-broken by the midpoint of their combined time range.
+func orderGroups(groups []*wordGroup) []*wordGroup {
+	n := len(groups)
+	byChunk := make(map[int][]struct{ pos, group int })
+	for gi, g := range groups {
+		for _, m := range g.members {
+			byChunk[m.chunk] = append(byChunk[m.chunk], struct{ pos, group int }{m.pos, gi})
+		}
+	}
+	adj := make([][]int, n)
+	edgeSeen := make([]map[int]bool, n)
+	indeg := make([]int, n)
+	for _, entries := range byChunk {
+		sort.Slice(entries, func(i, j int) bool { return entries[i].pos < entries[j].pos })
+		for k := 1; k < len(entries); k++ {
+			u, v := entries[k-1].group, entries[k].group
+			if u == v {
+				continue
+			}
+			if edgeSeen[u] == nil {
+				edgeSeen[u] = make(map[int]bool)
+			}
+			if edgeSeen[u][v] {
+				continue
+			}
+			edgeSeen[u][v] = true
+			adj[u] = append(adj[u], v)
+			indeg[v]++
+		}
+	}
+
+	h := &groupHeap{groups: groups}
+	for i := 0; i < n; i++ {
+		if indeg[i] == 0 {
+			heap.Push(h, i)
+		}
+	}
+	ordered := make([]*wordGroup, 0, n)
+	for h.Len() > 0 {
+		u := heap.Pop(h).(int)
+		ordered = append(ordered, groups[u])
+		for _, v := range adj[u] {
+			indeg[v]--
+			if indeg[v] == 0 {
+				heap.Push(h, v)
+			}
+		}
+	}
+	if len(ordered) < n {
+		// A malformed grouping made a cycle: keep those groups in time order.
+		var rest []*wordGroup
+		done := make(map[*wordGroup]bool, len(ordered))
+		for _, g := range ordered {
+			done[g] = true
+		}
+		for _, g := range groups {
+			if !done[g] {
+				rest = append(rest, g)
+			}
+		}
+		sort.SliceStable(rest, func(i, j int) bool {
+			return rest[i].start+rest[i].end < rest[j].start+rest[j].end
+		})
+		ordered = append(ordered, rest...)
+	}
+	return ordered
+}
+
+type groupHeap struct {
+	groups []*wordGroup
+	idxs   []int
+}
+
+func (h groupHeap) Len() int { return len(h.idxs) }
+func (h groupHeap) Less(i, j int) bool {
+	a, b := h.groups[h.idxs[i]], h.groups[h.idxs[j]]
+	ma, mb := a.start+a.end, b.start+b.end
+	if ma != mb {
+		return ma < mb
+	}
+	return h.idxs[i] < h.idxs[j]
+}
+func (h groupHeap) Swap(i, j int) { h.idxs[i], h.idxs[j] = h.idxs[j], h.idxs[i] }
+func (h *groupHeap) Push(x any)   { h.idxs = append(h.idxs, x.(int)) }
+func (h *groupHeap) Pop() any {
+	old := h.idxs
+	n := len(old)
+	x := old[n-1]
+	h.idxs = old[:n-1]
+	return x
 }
 
 // timeOverlap reports the overlap ratio when two occurrences from different
