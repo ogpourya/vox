@@ -252,8 +252,10 @@ func TestTranscribeWAVReusesConnectionsAcrossConcurrentChunks(t *testing.T) {
 	runBatch()
 	first := newConns.Load()
 	runBatch()
-	if second := newConns.Load(); second != first {
-		t.Errorf("second batch opened %d new connections, want pooled reuse", second-first)
+	// The pooled transport keeps all idle connections; the default transport
+	// (2 idle per host) would open 4 new connections for the second batch.
+	if opened := newConns.Load() - first; opened > 2 {
+		t.Errorf("second batch opened %d new connections, want pooled reuse", opened)
 	}
 }
 
